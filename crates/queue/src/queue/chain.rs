@@ -6,14 +6,13 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::batch::{BatchId, BatchSpec};
 use super::callback::{ChainCatch, EncodedCallback, Point};
 use super::dispatch::{own_queue, send};
 use super::fake::Dispatched;
 use super::payload::Payload;
-use super::queueable::ModelRows;
+use super::queueable::{ModelRows, Stored};
 use super::{Job, JobId, QueueManager};
 use crate::context::{Context, Internals, Values};
 use crate::time::Moment;
@@ -28,7 +27,8 @@ use crate::{Error, Result};
 pub struct EncodedJob {
     pub(crate) id: JobId,
     pub(crate) job: String,
-    pub(crate) data: Value,
+    #[serde(flatten)]
+    pub(crate) stored: Stored,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) debounce_id: Option<String>,
     #[serde(skip)]
@@ -62,7 +62,7 @@ impl EncodedJob {
         Ok(Self {
             id: JobId::generate(),
             job: J::NAME.to_owned(),
-            data,
+            stored: Stored::new(data, &rows),
             debounce_id,
             dispatched: Dispatched::new(rows),
         })

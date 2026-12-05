@@ -142,7 +142,7 @@ impl QueueFake {
                     .collect();
 
                 Pushed {
-                    job: dispatched::<J>(&record.payload.dispatched, record.payload.data, "job"),
+                    job: dispatched::<J>(&record.payload.dispatched, record.payload.stored.data, "job"),
                     id: record.payload.id,
                     connection: record.connection,
                     queue: record.queue,
@@ -523,7 +523,7 @@ impl JobList {
             return None;
         }
 
-        Some(dispatched(&job.dispatched, job.data.clone(), "chained job"))
+        Some(dispatched(&job.dispatched, job.stored.data.clone(), "chained job"))
     }
 
     /// The batch at `index`, or `None` when there's no batch there.
@@ -573,7 +573,11 @@ impl CallbackList {
     pub fn get<C: Callback>(&self, index: usize) -> Option<Arc<C>> {
         let callback = self.0.get(index).filter(|callback| callback.callback == C::NAME)?;
 
-        Some(dispatched(&callback.dispatched, callback.data.clone(), "callback"))
+        Some(dispatched(
+            &callback.dispatched,
+            callback.stored.data.clone(),
+            "callback",
+        ))
     }
 }
 

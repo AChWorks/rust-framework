@@ -5,10 +5,9 @@ use std::sync::LazyLock;
 
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::fake::Dispatched;
-use super::queueable::ModelRows;
+use super::queueable::{ModelRows, Stored};
 use super::{Batch, MissingModels, Queueable};
 use crate::context::{Context, Internals};
 use crate::errors::panic;
@@ -57,7 +56,8 @@ pub trait Finally: Callback {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EncodedCallback {
     pub(crate) callback: String,
-    pub(crate) data: Value,
+    #[serde(flatten)]
+    pub(crate) stored: Stored,
     #[serde(skip)]
     pub(crate) dispatched: Dispatched,
 }
@@ -78,7 +78,7 @@ impl EncodedCallback {
 
         Ok(Self {
             callback: C::NAME.to_owned(),
-            data,
+            stored: Stored::new(data, &rows),
             dispatched: Dispatched::new(rows),
         })
     }
@@ -97,7 +97,7 @@ impl EncodedCallback {
     /// Fails when the callback isn't registered, fails to decode, returns an error, or panics.
     pub async fn run(&self, point: Point<'_>) -> Result<()> {
         let called = match registry().get(self.callback.as_str()) {
-            Some(registration) => registration.call(self.data.clone(), point),
+            Some(registration) => registration.call(self.stored.clone(), point),
             None => Err(crate::error::fail(format!(
                 "no callback named `{}` is registered: was it renamed, or removed, after it was dispatched?",
                 self.callback
@@ -123,8 +123,8 @@ impl<'a> std::fmt::Debug for Point<'a> {
     }
 }
 
-type OnBatch = for<'a> fn(Value, &'a Batch) -> BoxFuture<'a, Result<()>>;
-type OnCatch = for<'a> fn(Value, Option<&'a Batch>, &'a Error) -> BoxFuture<'a, Result<()>>;
+type OnBatch = for<'a> fn(Stored, &'a Batch) -> BoxFuture<'a, Result<()>>;
+type OnCatch = for<'a> fn(Stored, Option<&'a Batch>, &'a Error) -> BoxFuture<'a, Result<()>>;
 
 /// A callback type that a batch or chain can call by name, registered by
 /// [`#[callback]`](macro@super::callback).
@@ -168,7 +168,7 @@ impl __CallbackRegistration {
         self
     }
 
-    fn call<'a>(&self, data: Value, point: Point<'a>) -> Result<BoxFuture<'a, Result<()>>> {
+    fn call<'a>(&self, data: Stored, point: Point<'a>) -> Result<BoxFuture<'a, Result<()>>> {
         let (method, called) = match point {
             Point::Then(batch) => ("then", self.then.map(|then| then(data, batch))),
             Point::Catch(batch, error) => ("catch", self.catch.map(|catch| catch(data, batch, error))),
@@ -181,7 +181,7 @@ impl __CallbackRegistration {
 
 inventory::collect!(__CallbackRegistration);
 
-fn then<C: Then>(data: Value, batch: &Batch) -> BoxFuture<'_, Result<()>> {
+fn then<C: Then>(data: Stored, batch: &Batch) -> BoxFuture<'_, Result<()>> {
     Box::pin(async move {
         match restore_unless_missing::<C>(data).await? {
             Some(callback) => callback.then(batch).await,
@@ -190,7 +190,7 @@ fn then<C: Then>(data: Value, batch: &Batch) -> BoxFuture<'_, Result<()>> {
     })
 }
 
-fn catch<'a, C: Catch>(data: Value, batch: Option<&'a Batch>, error: &'a Error) -> BoxFuture<'a, Result<()>> {
+fn catch<'a, C: Catch>(data: Stored, batch: Option<&'a Batch>, error: &'a Error) -> BoxFuture<'a, Result<()>> {
     Box::pin(async move {
         match restore_unless_missing::<C>(data).await? {
             Some(callback) => callback.catch(batch, error).await,
@@ -199,7 +199,7 @@ fn catch<'a, C: Catch>(data: Value, batch: Option<&'a Batch>, error: &'a Error) 
     })
 }
 
-fn finally<C: Finally>(data: Value, batch: &Batch) -> BoxFuture<'_, Result<()>> {
+fn finally<C: Finally>(data: Stored, batch: &Batch) -> BoxFuture<'_, Result<()>> {
     Box::pin(async move {
         match restore_unless_missing::<C>(data).await? {
             Some(callback) => callback.finally(batch).await,
@@ -210,7 +210,7 @@ fn finally<C: Finally>(data: Value, batch: &Batch) -> BoxFuture<'_, Result<()>> 
 
 /// Restore the callback, or return `None` to skip it when one of its models' rows is gone and it
 /// doesn't ask to fail.
-async fn restore_unless_missing<C: Callback>(data: Value) -> Result<Option<C>> {
+async fn restore_unless_missing<C: Callback>(data: Stored) -> Result<Option<C>> {
     match restore::<C>(data).await {
         Ok(callback) => Ok(Some(callback)),
         Err(error) if error.is::<MissingModels>() && !C::FAIL_WHEN_MISSING_MODELS => {
@@ -225,7 +225,7 @@ async fn restore_unless_missing<C: Callback>(data: Value) -> Result<Option<C>> {
     }
 }
 
-pub(crate) async fn restore<C: Callback>(data: Value) -> Result<C> {
+pub(crate) async fn restore<C: Callback>(data: Stored) -> Result<C> {
     C::__restore(data)
         .await
         .map_err(|error| super::queueable::restore_error("callback", C::NAME, error))

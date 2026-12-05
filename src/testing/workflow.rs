@@ -120,7 +120,8 @@ impl<W: Workflow> TestWorkflow<W> {
                 let (connection, queue) = QueueManager::of(context.services())
                     .route(None, W::queue())
                     .unwrap_or_else(|error| panic!("the workflow's queue isn't defined: {error}"));
-                let input = crate::queue::store_queueable("workflow", W::NAME, &workflow, &mut ModelRows::new())
+                let mut rows = ModelRows::new();
+                let input = crate::queue::store_queueable("workflow", W::NAME, &workflow, &mut rows)
                     .unwrap_or_else(|error| panic!("the workflow doesn't encode: {error}"));
                 let id = RunId::generate();
                 let now = crate::workflow::now();
@@ -128,7 +129,7 @@ impl<W: Workflow> TestWorkflow<W> {
                     id,
                     W::NAME.to_owned(),
                     input.to_string(),
-                    crate::workflow::encode_context(&context).unwrap_or_default(),
+                    crate::workflow::encode_context(&context, rows.model_connections()).unwrap_or_default(),
                     (connection, queue),
                     now,
                 );

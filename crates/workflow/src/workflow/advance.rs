@@ -23,6 +23,7 @@ use super::store::{Claim, Lease, Outcome, RunRecord};
 use super::{Manager, RunId};
 use crate::context::{Context, Internals};
 use crate::errors::panic;
+use crate::queue::__queueable::{ModelConnections, Stored};
 use crate::queue::{Attempt, Job, JobOptions, QueueManager, QueueManagerInternals as _};
 use crate::{Error, Result};
 
@@ -110,12 +111,9 @@ async fn advance_claimed(
         Ok(registration) => registration,
         Err(error) => return fail(&*store, &record, &lease, None, error).await,
     };
-    let input: Value = match serde_json::from_str(&record.input) {
+    let input = match stored_input(&record) {
         Ok(input) => input,
-        Err(error) => {
-            let error = crate::error::fail(format!("the run's input isn't JSON: {error}"));
-            return fail(&*store, &record, &lease, Some(registration), error).await;
-        }
+        Err(error) => return fail(&*store, &record, &lease, Some(registration), error).await,
     };
 
     let run = Arc::new(Run::new(
@@ -220,8 +218,11 @@ async fn fail(
     let context = Context::expect("a workflow advance");
     context.report(error.clone());
     if let Some(registration) = registration {
-        let input = serde_json::from_str(&record.input).unwrap_or(Value::Null);
-        if let Err(error) = panic::catch(registration.failed(input, &error)).await {
+        let failed = match stored_input(record) {
+            Ok(input) => panic::catch(registration.failed(input, &error)).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = failed {
             context.report(error);
         }
     }
@@ -373,13 +374,34 @@ pub fn now() -> Timestamp {
 /// # Errors
 ///
 /// Returns an error if serializing the context values fails.
-pub fn encode_context(context: &Context) -> Result<String> {
+pub fn encode_context(context: &Context, connections: &ModelConnections) -> Result<String> {
     let values = context.values();
-
-    Ok(serde_json::to_string(&serde_json::json!({
+    let mut stored = serde_json::json!({
         "logged": values.logged,
         "hidden": values.hidden(),
-    }))?)
+    });
+    if !connections.is_empty() {
+        stored["model_connections"] = serde_json::to_value(connections)?;
+    }
+
+    Ok(serde_json::to_string(&stored)?)
+}
+
+/// Keep the connection metadata beside the workflow's input, without changing the stored keys.
+fn stored_input(record: &RunRecord) -> Result<Stored> {
+    let data = serde_json::from_str(&record.input)
+        .map_err(|error| crate::error::fail(format!("the run's input isn't JSON: {error}")))?;
+    let mut context: Map<String, Value> = serde_json::from_str(&record.context)
+        .map_err(|error| crate::error::fail(format!("the run's context isn't a JSON object: {error}")))?;
+    let model_connections = match context.remove("model_connections") {
+        Some(connections) => serde_json::from_value(connections)
+            .map_err(|error| crate::error::fail(format!("the run's model connections couldn't be read: {error}")))?,
+        None => ModelConnections::new(),
+    };
+    Ok(Stored {
+        data,
+        model_connections,
+    })
 }
 
 fn decode_context(context: &str) -> (Map<String, Value>, Map<String, Value>) {

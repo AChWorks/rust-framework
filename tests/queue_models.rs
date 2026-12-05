@@ -10,7 +10,8 @@ use laravel::event::{Event, listener};
 use laravel::model::{Created, HasMany, Updated, create, model, update};
 use laravel::queue::events::JobProcessed;
 use laravel::queue::{self, Batch, Queueable, callback, job};
-use laravel::testing::{MakesConsoleRequests, RunsJobs, TestCommandResult};
+use laravel::testing::{MakesConsoleRequests, RunsJobs, RunsWorkflows, TestCommandResult};
+use laravel::workflow::{self, Run, workflow};
 use serde_json::{Value, json};
 
 use crate::queue::Records;
@@ -206,6 +207,7 @@ async fn application(name: &str) -> (TempDir, Application) {
         .replace_env(Env::default())
         .with_config(move |config, _| {
             config.queue.default = "database".into();
+            config.workflow.default = "memory".into();
             config.database.default = "primary".into();
             config
                 .database
@@ -393,6 +395,263 @@ async fn model_fields_are_stored_as_keys_and_read_again_before_the_job_runs() {
             "select `users`.`id`, `users`.`name`, `users`.`email` from `users` where `users`.`id` in (?, ?)",
             "select `posts`.`id`, `posts`.`user_id`, `posts`.`title` from `posts` where `posts`.`id` in (?, ?)",
         ]
+    );
+}
+
+async fn archive_user(directory: &TempDir) -> laravel::Result<User> {
+    let url = format!("sqlite://{}?mode=rwc", directory.join("archive.sqlite").display());
+    db::manager().add_connection("archive", ConnectionConfig::new(url));
+    db::connection("archive")?
+        .query("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL)")
+        .statement()
+        .await?;
+    db::connection("archive")?
+        .query("INSERT INTO users (id, name, email) VALUES (1, 'Archive', 'archive@laravel.com')")
+        .statement()
+        .await?;
+    db::using_connection("archive", User::query().find_or_fail(1)).await
+}
+
+#[tokio::test]
+async fn queued_models_restore_from_the_connections_they_were_read_from() {
+    let (directory, app) = application("queue-models-connections").await;
+    let (primary, _, _) = seed(&app).await;
+    app.scope(async || {
+        let archived = archive_user(&directory).await?;
+        assert_eq!(primary.id, archived.id);
+        {
+            let fake = queue::fake();
+            Announce {
+                author: archived.clone(),
+                readers: vec![primary.clone(), archived.clone()],
+            }
+            .dispatch()
+            .await?;
+            fake.assert_pushed_where::<Announce>(|job| {
+                job.author.name == "Archive" && job.readers[0].name == "Taylor" && job.readers[1].name == "Archive"
+            });
+        }
+        Announce {
+            author: archived.clone(),
+            readers: vec![primary, archived],
+        }
+        .dispatch()
+        .await?;
+        db::connection("archive")?
+            .query("UPDATE users SET name = 'Archive updated' WHERE id = 1")
+            .statement()
+            .await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+
+    work(&app).await.assert_successful();
+    assert_eq!(
+        records(&app).await,
+        [r#"Archive updated announced to ["Taylor", "Archive updated"]"#]
+    );
+}
+
+#[tokio::test]
+async fn a_missing_model_does_not_restore_a_row_with_the_same_key_on_another_connection() {
+    let (directory, app) = application("queue-models-missing-connection").await;
+    let (primary, _, _) = seed(&app).await;
+    app.scope(async || {
+        let archived = archive_user(&directory).await?;
+        Announce {
+            author: archived.clone(),
+            readers: Vec::new(),
+        }
+        .dispatch()
+        .await?;
+        Announce {
+            author: primary.clone(),
+            readers: vec![archived, primary],
+        }
+        .dispatch()
+        .await?;
+        db::connection("archive")?
+            .query("DELETE FROM users WHERE id = 1")
+            .statement()
+            .await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+
+    work(&app).await.assert_successful();
+    assert_eq!(records(&app).await, [r#"Taylor announced to ["Taylor"]"#]);
+    assert!(
+        processed(&app)
+            .await
+            .contains(&"models.announce missing models".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn the_failed_hook_reloads_the_model_on_its_original_connection() {
+    let (directory, app) = application("queue-models-failed-connection").await;
+    seed(&app).await;
+    app.scope(async || {
+        Rename {
+            user: archive_user(&directory).await?,
+            delete: false,
+        }
+        .dispatch()
+        .await
+    })
+    .await
+    .unwrap();
+
+    work(&app).await.assert_successful();
+    assert_eq!(records(&app).await, ["rename of Renamed failed"]);
+    app.scope(async || {
+        assert_eq!(User::query().find_or_fail(1).await?.name, "Taylor");
+        assert_eq!(
+            db::using_connection("archive", User::query().find_or_fail(1))
+                .await?
+                .name,
+            "Renamed"
+        );
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_queued_model_event_and_batch_callback_restore_on_the_original_connection() {
+    let (directory, app) = application("queue-models-event-callback-connection").await;
+    let (primary, _, _) = seed(&app).await;
+    app.scope(async || {
+        let archived = archive_user(&directory).await?;
+        laravel::event::dispatch(Created {
+            model: archived.clone(),
+        })
+        .await?;
+        let connection = db::default_connection()?;
+        for table in create_batch_tables(connection.driver()) {
+            connection.query(table).statement().await?;
+        }
+        queue::batch([Announce {
+            author: primary,
+            readers: Vec::new(),
+        }])
+        .then(Celebrate { user: archived })
+        .await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+
+    work(&app).await.assert_successful();
+    assert_eq!(
+        records(&app).await,
+        [
+            "welcome Archive <archive@laravel.com>",
+            "Taylor announced to []",
+            "celebrate Archive"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_unregistered_model_connection_fails_instead_of_reading_the_default() {
+    let (directory, app) = application("queue-models-unregistered-connection").await;
+    seed(&app).await;
+    app.scope(async || {
+        Rename {
+            user: archive_user(&directory).await?,
+            delete: false,
+        }
+        .dispatch()
+        .await?;
+        db::manager().remove_connection("archive");
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+
+    work(&app).await.assert_successful();
+    assert!(records(&app).await.is_empty());
+    let errors = failed_errors(&app).await;
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("archive"), "{errors:?}");
+    app.scope(async || {
+        assert_eq!(User::query().find_or_fail(1).await?.name, "Taylor");
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+}
+
+#[derive(Queueable)]
+struct ArchiveWorkflow {
+    user: User,
+}
+
+#[workflow(name = "models.archive_workflow")]
+impl ArchiveWorkflow {
+    async fn handle(self, _run: &Run) -> laravel::Result<String> {
+        Ok(self.user.name)
+    }
+}
+
+#[tokio::test]
+async fn workflows_restore_model_connections_in_the_worker_and_test_runner() {
+    let (directory, app) = application("workflow-models-connection").await;
+    seed(&app).await;
+    let archived = app.scope(async || archive_user(&directory).await).await.unwrap();
+    let run = app.workflow(ArchiveWorkflow { user: archived.clone() }).await;
+    run.assert_completed_with("Archive");
+    let id = app
+        .scope(async || ArchiveWorkflow { user: archived }.start().await)
+        .await
+        .unwrap();
+
+    work(&app).await.assert_successful();
+    let info = app.scope(async || workflow::find(id).await).await.unwrap().unwrap();
+    assert_eq!(info.output::<String>().unwrap().as_deref(), Some("Archive"));
+}
+
+#[tokio::test]
+async fn a_renamed_model_field_keeps_the_connection_stored_under_its_alias() {
+    let (directory, app) = application("queue-models-connection-alias").await;
+    seed(&app).await;
+    app.scope(async || {
+        Remind {
+            recipient: archive_user(&directory).await?,
+            followers: Vec::new(),
+            times: 5,
+            message: "Ship it".into(),
+        }
+        .dispatch()
+        .await?;
+        let connection = db::default_connection()?;
+        let payload: String = connection
+            .query("SELECT payload FROM jobs")
+            .select_as()
+            .await?
+            .remove(0);
+        let mut payload: Value = serde_json::from_str(&payload)?;
+        assert_eq!(payload["model_connections"]["recipient"], json!(["archive"]));
+        payload["data"] = json!({ "user": 1, "msg": "Ship it" });
+        payload["model_connections"] = json!({ "user": ["archive"] });
+        connection
+            .query("UPDATE jobs SET payload = ?")
+            .bind(payload.to_string())
+            .statement()
+            .await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+
+    work(&app).await.assert_successful();
+    assert_eq!(
+        records(&app).await,
+        ["remind Archive 3 times with 0 followers: Ship it"]
     );
 }
 
@@ -721,6 +980,7 @@ async fn jobs_queued_before_a_field_was_added_or_renamed_still_run() {
             .remove(0);
         let mut payload: Value = serde_json::from_str(&payload)?;
         payload["data"] = json!({ "user": 1, "msg": "Ship it" });
+        payload.as_object_mut().unwrap().remove("model_connections");
 
         connection
             .query("UPDATE jobs SET payload = ?")

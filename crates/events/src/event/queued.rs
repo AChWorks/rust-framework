@@ -8,7 +8,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::{Event, Listener};
-use crate::queue::__queueable::ModelRows;
+use crate::queue::__queueable::{ModelRows, Stored};
 use crate::queue::{Attempt, Job, JobOptions, MiddlewareGroup, Queueable};
 use crate::time::Moment;
 use crate::{Error, Result};
@@ -169,7 +169,7 @@ impl<L: QueuedListener> Queueable for Queued<L> {
         L::Event::__assemble(stored, rows).map(Self::new)
     }
 
-    async fn __restore(stored: Value) -> Result<Self> {
+    async fn __restore(stored: Stored) -> Result<Self> {
         L::Event::__restore(stored).await.map(Self::new)
     }
 }

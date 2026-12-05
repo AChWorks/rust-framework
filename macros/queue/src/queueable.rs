@@ -136,8 +136,8 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 });
                 collects.push(quote! {
                     let #pending = match __laravel_fields.take_any(&[#(#names),*]) {
-                        ::core::option::Option::Some(__laravel_value) => {
-                            #field.#collect(::core::option::Option::Some(__laravel_value), #key, __laravel_rows)?
+                        ::core::option::Option::Some((__laravel_name, __laravel_value)) => {
+                            #field.#collect(::core::option::Option::Some(__laravel_value), __laravel_name, __laravel_rows)?
                         }
                         ::core::option::Option::None => #missing,
                     };
@@ -226,7 +226,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     #queueable::__assemble(__laravel_stored, __laravel_collect, __laravel_rows)
                 }
 
-                async fn __restore(__laravel_stored: #queueable::Value) -> ::laravel::Result<Self> {
+                async fn __restore(__laravel_stored: #queueable::Stored) -> ::laravel::Result<Self> {
                     #queueable::__restore(__laravel_stored, __laravel_collect).await
                 }
             }

@@ -227,7 +227,7 @@ impl<W: Workflow, S> PendingStart<W, S> {
             id,
             workflow: W::NAME.to_owned(),
             input: serde_json::to_string(&input)?,
-            context: encode_context(&context)?,
+            context: encode_context(&context, rows.model_connections())?,
             connection,
             queue,
             created_at,

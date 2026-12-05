@@ -2,10 +2,10 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, LazyLock};
 
+use crate::queue::__queueable::Stored;
 use futures_util::future::BoxFuture;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
 
 use super::{PendingStart, Run};
 use crate::queue::Queueable;
@@ -93,8 +93,8 @@ impl<T: Serialize + DeserializeOwned + Send + 'static> __WorkflowResult for Resu
 
 /// Restore a workflow from its input, then return the future that runs `handle` and encodes its
 /// output.
-type Advance = fn(Value, Arc<Run>) -> BoxFuture<'static, Result<BoxFuture<'static, Result<String>>>>;
-type Failed = for<'a> fn(Value, &'a Error) -> BoxFuture<'a, Result<()>>;
+type Advance = fn(Stored, Arc<Run>) -> BoxFuture<'static, Result<BoxFuture<'static, Result<String>>>>;
+type Failed = for<'a> fn(Stored, &'a Error) -> BoxFuture<'a, Result<()>>;
 
 /// A workflow type the queue can advance by name, registered by [`#[workflow]`](macro@super::workflow).
 #[doc(hidden)]
@@ -131,20 +131,23 @@ impl __Registration {
 
     pub(crate) fn advance(
         &self,
-        input: Value,
+        input: Stored,
         run: Arc<Run>,
     ) -> BoxFuture<'static, Result<BoxFuture<'static, Result<String>>>> {
         (self.advance)(input, run)
     }
 
-    pub(super) fn failed<'a>(&self, input: Value, error: &'a Error) -> BoxFuture<'a, Result<()>> {
+    pub(super) fn failed<'a>(&self, input: Stored, error: &'a Error) -> BoxFuture<'a, Result<()>> {
         (self.failed)(input, error)
     }
 }
 
 inventory::collect!(__Registration);
 
-fn advance<W: Workflow>(input: Value, run: Arc<Run>) -> BoxFuture<'static, Result<BoxFuture<'static, Result<String>>>> {
+fn advance<W: Workflow>(
+    input: Stored,
+    run: Arc<Run>,
+) -> BoxFuture<'static, Result<BoxFuture<'static, Result<String>>>> {
     Box::pin(async move {
         let workflow = restore::<W>(input).await?;
 
@@ -156,11 +159,11 @@ fn advance<W: Workflow>(input: Value, run: Arc<Run>) -> BoxFuture<'static, Resul
     })
 }
 
-fn failed<'a, W: Workflow>(input: Value, error: &'a Error) -> BoxFuture<'a, Result<()>> {
+fn failed<'a, W: Workflow>(input: Stored, error: &'a Error) -> BoxFuture<'a, Result<()>> {
     Box::pin(async move { restore::<W>(input).await?.failed(error).await })
 }
 
-async fn restore<W: Workflow>(input: Value) -> Result<W> {
+async fn restore<W: Workflow>(input: Stored) -> Result<W> {
     W::__restore(input)
         .await
         .map_err(|error| crate::queue::restore_error("workflow", W::NAME, error))

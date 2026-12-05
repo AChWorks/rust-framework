@@ -1,14 +1,14 @@
 //! Storing jobs, queued listeners' events, and callbacks in a payload, with their models as keys.
 
 use std::any::{Any, TypeId};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::future::Future;
 use std::marker::PhantomData;
 
 use futures_util::future::BoxFuture;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 pub use serde_json::{Map, Value};
 
 use crate::Result;
@@ -18,7 +18,7 @@ use crate::Result;
 ///
 /// Derive this trait with [`#[derive(Queueable)]`](derive@Queueable). When a field's type is a
 /// model, an `Option` of a model, or a `Vec` of models, the queue stores the models' keys, and the
-/// worker reads the rows again before the job runs. The queue stores every other field as JSON,
+/// worker reads the rows again from their recorded connections before the job runs. The queue stores every other field as JSON,
 /// so the field's type must implement `Serialize` and `Deserialize`.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be stored on the queue",
@@ -39,7 +39,33 @@ pub trait Queueable: Send + Sync + Sized + 'static {
 
     /// Decode the value from its payload, reading each model's row from the database.
     #[doc(hidden)]
-    fn __restore(stored: Value) -> impl Future<Output = Result<Self>> + Send;
+    fn __restore(stored: Stored) -> impl Future<Output = Result<Self>> + Send;
+}
+
+/// The connections of the models stored in each field, in their key order.
+///
+/// Kept beside the serialized data so even custom model key types retain their original encoding.
+#[doc(hidden)]
+pub type ModelConnections = BTreeMap<String, Vec<Option<String>>>;
+
+/// A stored queueable value and the database connections of its models.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Stored {
+    pub data: Value,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_connections: ModelConnections,
+}
+
+impl Stored {
+    /// Store the value and its model connection metadata.
+    #[must_use]
+    pub fn new(data: Value, rows: &ModelRows) -> Self {
+        Self {
+            data,
+            model_connections: rows.connections.clone(),
+        }
+    }
 }
 
 /// How a derived `Queueable` decodes its fields: each takes its stored value, and model fields
@@ -54,10 +80,14 @@ pub type Collect<T> = fn(Value, &mut ModelRows) -> Result<Pending<T>>;
 /// Fails when a field doesn't decode.
 #[doc(hidden)]
 pub fn __assemble<T>(stored: Value, collect: Collect<T>, rows: &ModelRows) -> Result<T> {
-    Ok(collect(stored, &mut ModelRows::new())?.finish(rows))
+    let mut collecting = ModelRows {
+        connections: rows.connections.clone(),
+        ..ModelRows::new()
+    };
+    Ok(collect(stored, &mut collecting)?.finish(rows))
 }
 
-/// A derived `__restore`: decode the fields, read every model in one query per type, then
+/// A derived `__restore`: decode the fields, read the models in one query per type and connection, then
 /// assemble the value.
 ///
 /// # Errors
@@ -65,9 +95,12 @@ pub fn __assemble<T>(stored: Value, collect: Collect<T>, rows: &ModelRows) -> Re
 /// Fails when a field doesn't decode, with [`MissingModels`] when a row is gone, or when a query
 /// fails.
 #[doc(hidden)]
-pub async fn __restore<T>(stored: Value, collect: Collect<T>) -> Result<T> {
-    let mut rows = ModelRows::new();
-    let pending = collect(stored, &mut rows)?;
+pub async fn __restore<T>(stored: Stored, collect: Collect<T>) -> Result<T> {
+    let mut rows = ModelRows {
+        connections: stored.model_connections,
+        ..ModelRows::new()
+    };
+    let pending = collect(stored.data, &mut rows)?;
     rows.load().await?;
 
     Ok(pending.finish(&rows))
@@ -93,8 +126,8 @@ macro_rules! __serde_queueable {
                 ::serde_json::from_value(stored).map_err($crate::queue::__queueable::__undecodable)
             }
 
-            async fn __restore(stored: ::serde_json::Value) -> $crate::Result<Self> {
-                ::serde_json::from_value(stored).map_err($crate::queue::__queueable::__undecodable)
+            async fn __restore(stored: $crate::queue::__queueable::Stored) -> $crate::Result<Self> {
+                ::serde_json::from_value(stored.data).map_err($crate::queue::__queueable::__undecodable)
             }
         }
     };
@@ -134,7 +167,7 @@ pub use crate::__serde_queueable as serde_queueable;
 /// type.
 ///
 /// Before the job runs, the worker reads the rows from the database's writer connection, with one
-/// query per model type and without relationships. A `Vec` field leaves out the models whose rows
+/// query per model type and database connection, and without relationships. A `Vec` field leaves out the models whose rows
 /// are gone and keeps the rest in their stored order. When the row of a model field or an
 /// `Option` field is gone, the worker deletes the job without running it. With the
 /// `fail_when_missing_models` option, the job fails for good with a [`MissingModels`] error
@@ -275,8 +308,10 @@ impl Fields {
     }
 
     /// Take the field under the first of `names` it's stored under: its name, then its aliases.
-    pub fn take_any(&mut self, names: &[&str]) -> Option<Value> {
-        names.iter().find_map(|name| self.take(name))
+    pub fn take_any<'a>(&mut self, names: &[&'a str]) -> Option<(&'a str, Value)> {
+        names
+            .iter()
+            .find_map(|&name| self.take(name).map(|value| (name, value)))
     }
 }
 
@@ -457,12 +492,13 @@ impl<T: Serialize + DeserializeOwned> SerdeField<T> for &Field<T> {
     }
 }
 
-/// The rows of the models a stored value holds, grouped by model type. A worker fills them from
-/// the keys its fields decode, with one query per type. A dispatch fills them from the models it
-/// stores, for a queue fake to read back.
+/// The rows of the models a stored value holds, grouped by model type and connection. A worker
+/// fills them from the keys its fields decode. A dispatch fills them from the models it stores,
+/// for a queue fake to read back.
 #[doc(hidden)]
 #[derive(Default)]
 pub struct ModelRows {
+    pub(crate) connections: ModelConnections,
     groups: Vec<Box<dyn Group>>,
     #[cfg_attr(not(feature = "database"), expect(dead_code, reason = "only models restore rows"))]
     index: HashMap<TypeId, usize>,
@@ -478,6 +514,12 @@ impl ModelRows {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The model connection names, saved alongside the encoded value.
+    #[must_use]
+    pub fn model_connections(&self) -> &ModelConnections {
+        &self.connections
     }
 
     /// Read the rows of every model the fields asked for, from the writer.

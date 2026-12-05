@@ -5,10 +5,10 @@ use std::str::FromStr;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use super::queueable::Stored;
 use futures_util::future::BoxFuture;
 use jiff::ZonedDateTimeArithmetic;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::{Attempt, MiddlewareGroup, Queueable};
 use crate::time::ExactDuration;
@@ -305,8 +305,8 @@ mod sealed {
 }
 
 /// Restore a job from its data, then return the future that runs it.
-type Run = fn(Value, Arc<Attempt>) -> BoxFuture<'static, Result<BoxFuture<'static, Result<()>>>>;
-type Failed = for<'a> fn(Value, &'a Error, &'a Attempt) -> BoxFuture<'a, Result<BoxFuture<'a, Result<()>>>>;
+type Run = fn(Stored, Arc<Attempt>) -> BoxFuture<'static, Result<BoxFuture<'static, Result<()>>>>;
+type Failed = for<'a> fn(Stored, &'a Error, &'a Attempt) -> BoxFuture<'a, Result<BoxFuture<'a, Result<()>>>>;
 
 /// A job type the queue can run from a payload, registered by [`#[job]`](macro@super::job).
 #[doc(hidden)]
@@ -352,7 +352,7 @@ impl __Registration {
     /// Restore the job from `data`, then return the future that runs it.
     pub(crate) fn run(
         &self,
-        data: Value,
+        data: Stored,
         attempt: Arc<Attempt>,
     ) -> BoxFuture<'static, Result<BoxFuture<'static, Result<()>>>> {
         (self.run)(data, attempt)
@@ -361,7 +361,7 @@ impl __Registration {
     /// Restore the job from `data`, then return the future that runs its `failed` hook.
     pub(crate) fn failed<'a>(
         &self,
-        data: Value,
+        data: Stored,
         error: &'a Error,
         attempt: &'a Attempt,
     ) -> BoxFuture<'a, Result<BoxFuture<'a, Result<()>>>> {
@@ -371,7 +371,7 @@ impl __Registration {
 
 inventory::collect!(__Registration);
 
-fn run<J: Job>(data: Value, attempt: Arc<Attempt>) -> BoxFuture<'static, Result<BoxFuture<'static, Result<()>>>> {
+fn run<J: Job>(data: Stored, attempt: Arc<Attempt>) -> BoxFuture<'static, Result<BoxFuture<'static, Result<()>>>> {
     Box::pin(async move {
         let job = restore::<J>(data).await?;
 
@@ -393,7 +393,7 @@ fn run<J: Job>(data: Value, attempt: Arc<Attempt>) -> BoxFuture<'static, Result<
 }
 
 fn failed<'a, J: Job>(
-    data: Value,
+    data: Stored,
     error: &'a Error,
     attempt: &'a Attempt,
 ) -> BoxFuture<'a, Result<BoxFuture<'a, Result<()>>>> {
@@ -404,7 +404,7 @@ fn failed<'a, J: Job>(
     })
 }
 
-pub(crate) async fn restore<J: Job>(data: Value) -> Result<J> {
+pub(crate) async fn restore<J: Job>(data: Stored) -> Result<J> {
     J::__restore(data)
         .await
         .map_err(|error| super::queueable::restore_error("job", J::NAME, error))

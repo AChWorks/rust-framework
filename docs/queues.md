@@ -375,7 +375,7 @@ Each job executes in a fresh [application context](context.md), so helpers like 
 <a name="models-in-jobs"></a>
 ### Models in jobs
 
-Instead of storing an ID and loading the record yourself, a job may store models directly as fields. When dispatched, Laravel serializes only each model's primary key. Before `handle` runs, the worker reloads the model from the database so your job always works with fresh data:
+Instead of storing an ID and loading the record yourself, a job may store models directly as fields. When dispatched, Laravel serializes each model's primary key and, when known, the name of the database connection it was read from. Before `handle` runs, the worker reloads the model from the database so your job always works with fresh data:
 
 ```rust
 // src/jobs/process_podcast.rs
@@ -398,7 +398,7 @@ impl ProcessPodcast {
 }
 ```
 
-Pass the model directly when dispatching (`ProcessPodcast { podcast }.dispatch().await?`). `Option<Podcast>` and `Vec<Podcast>` fields also store keys and reload the models when the job runs. Relationships are not serialized, so load any relationships `handle` needs, for example `self.podcast.load(Podcast::episodes).await?`.
+Pass the model directly when dispatching (`ProcessPodcast { podcast }.dispatch().await?`). `Option<Podcast>` and `Vec<Podcast>` fields also store keys and reload the models when the job runs. The worker reloads each model from its recorded connection before job middleware runs, even when models of the same type have identical keys on different connections. Jobs queued without connection metadata (including older payloads) and models with no known connection use the model's configured or default connection. Restart old workers before relying on connection-aware restoration. Relationships are not serialized, so load any relationships `handle` needs, for example `self.podcast.load(Podcast::episodes).await?`.
 
 If a model's row no longer exists when the job runs, the worker deletes the job without running it. For example, there's no reason to process a podcast that its author has since deleted, and retrying the job couldn't bring the record back anyway. The worker logs each job it deletes this way at the `info` level, naming the missing model and its keys, and the [`JobProcessed`](#events) event for the job reports the `MissingModels` outcome. For a `Vec<Podcast>` field, the worker leaves out the deleted records and runs the job with the remaining models.
 

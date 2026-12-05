@@ -4,8 +4,6 @@
 //! The queue stores each model as its key and reads the row again when the job runs. The queue
 //! crate builds above the model crate, so it handles the three shapes through [`__Models`].
 
-use std::collections::HashMap;
-
 use serde::de::DeserializeOwned;
 
 use super::Model;
@@ -40,8 +38,8 @@ pub trait __Models: Sized + Sealed + 'static {
     /// Returns the keys whose rows the queue reads to restore the field.
     fn keys(keys: &Self::Keys) -> Vec<<Self::Model as Model>::Key>;
 
-    /// Rebuilds the field from its stored keys and the rows the queue found for them.
-    fn restore(keys: Self::Keys, found: &HashMap<<Self::Model as Model>::Key, Self::Model>) -> Self;
+    /// Rebuilds the field from the rows found for its keys, in field order.
+    fn restore(models: impl Iterator<Item = Option<Self::Model>>) -> Self;
 }
 
 trait Sealed {}
@@ -49,13 +47,6 @@ trait Sealed {}
 impl<M: Model> Sealed for M {}
 impl<M: Model> Sealed for Option<M> {}
 impl<M: Model> Sealed for Vec<M> {}
-
-fn found<M: Model>(key: &M::Key, found: &HashMap<M::Key, M>) -> M {
-    found
-        .get(key)
-        .cloned()
-        .expect("the rows hold every key a model field decoded")
-}
 
 impl<M: Model> __Models for M {
     type Model = M;
@@ -76,8 +67,8 @@ impl<M: Model> __Models for M {
         vec![key.clone()]
     }
 
-    fn restore(key: M::Key, rows: &HashMap<M::Key, M>) -> Self {
-        found(&key, rows)
+    fn restore(mut models: impl Iterator<Item = Option<M>>) -> Self {
+        models.next().flatten().expect("the rows hold every required model")
     }
 }
 
@@ -100,8 +91,10 @@ impl<M: Model> __Models for Option<M> {
         key.iter().cloned().collect()
     }
 
-    fn restore(key: Option<M::Key>, rows: &HashMap<M::Key, M>) -> Self {
-        key.map(|key| found(&key, rows))
+    fn restore(mut models: impl Iterator<Item = Option<M>>) -> Self {
+        models
+            .next()
+            .map(|model| model.expect("the rows hold every required model"))
     }
 }
 
@@ -127,7 +120,7 @@ impl<M: Model> __Models for Vec<M> {
         keys.clone()
     }
 
-    fn restore(keys: Vec<M::Key>, rows: &HashMap<M::Key, M>) -> Self {
-        keys.iter().filter_map(|key| rows.get(key).cloned()).collect()
+    fn restore(models: impl Iterator<Item = Option<M>>) -> Self {
+        models.flatten().collect()
     }
 }
