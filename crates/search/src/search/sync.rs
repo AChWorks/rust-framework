@@ -532,6 +532,7 @@ fn import<M: Searchable>(fresh: bool) -> BoxFuture<'static, Result<Imported>> {
                 page = page.filter(M::META.key.expr().gt(last));
             }
             let models = page
+                .unordered()
                 .order_by(M::META.key.expr().asc())
                 .limit(CHUNK as u64)
                 .get()

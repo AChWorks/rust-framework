@@ -44,6 +44,20 @@ impl Searchable for Post {
     }
 }
 
+#[model(searchable)]
+pub struct Headline {
+    pub id: i64,
+    #[search]
+    pub title: String,
+    pub rank: i64,
+}
+
+impl Searchable for Headline {
+    fn indexed(query: Builder<Self>) -> Builder<Self> {
+        query.latest(Headline::rank)
+    }
+}
+
 /// The search terms a test route reads from its query string.
 #[laravel::query]
 pub(crate) struct SearchTerms {
@@ -638,9 +652,40 @@ mod synced {
         Ok(())
     }
 
+    async fn import_reads_every_row_when_indexed_orders_them(app: Application) -> laravel::Result<()> {
+        app.scope(async || {
+            db::default_connection()?
+                .schema()
+                .create("headlines", |table| {
+                    table.id();
+                    table.string("title");
+                    table.big_integer("rank");
+                })
+                .await?;
+            search::without_syncing(async || {
+                for rank in 1..=1200 {
+                    create!(Headline {
+                        title: format!("Headline {rank}"),
+                        rank,
+                    })
+                    .await?;
+                }
+                Ok::<_, laravel::Error>(())
+            })
+            .await
+        })
+        .await?;
+
+        app.command("search:import Headline").await.assert_successful();
+        assert_eq!(app.resolve::<Memory>().await.keys("headlines").len(), 1200);
+
+        Ok(())
+    }
+
     on_each_database! {
         writes_sync_the_index_through_indexed => "laravel_search_sync",
         import_and_flush_fill_and_empty_the_index => "laravel_search_import",
+        import_reads_every_row_when_indexed_orders_them => "laravel_search_import_ordered",
     }
 }
 
