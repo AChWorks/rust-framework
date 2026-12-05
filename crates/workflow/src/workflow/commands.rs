@@ -337,13 +337,25 @@ impl Cancel {
                     "a run that has completed, failed, or been cancelled can't be cancelled",
                 ));
             }
-            let ids: Vec<RunId> = store()?
-                .list(self.select.filter())
-                .await?
-                .into_iter()
-                .filter(|run| !run.status.has_ended())
-                .map(|run| run.id)
-                .collect();
+            let filter = self.select.filter();
+            let statuses = match filter.status {
+                Some(status) => vec![status],
+                None => vec![Status::Pending, Status::Running, Status::Waiting],
+            };
+            let store = store()?;
+            let mut runs = Vec::new();
+            for status in statuses {
+                runs.extend(
+                    store
+                        .list(Filter {
+                            status: Some(status),
+                            ..filter.clone()
+                        })
+                        .await?,
+                );
+            }
+            runs.sort_by_key(|run| std::cmp::Reverse(run.id));
+            let ids: Vec<RunId> = runs.into_iter().take(filter.limit).map(|run| run.id).collect();
             if ids.is_empty() {
                 console.info("No unfinished workflow runs found.");
                 return Ok(0);

@@ -1233,6 +1233,24 @@ async fn commands_filter_by_attribute_print_json_and_cancel_in_bulk_with_a_reaso
     );
 }
 
+#[tokio::test]
+async fn cancelling_by_filter_limits_the_unfinished_runs_it_selects() {
+    let app = app();
+    let workflow::Started::New(waiting) = start_charge(&app, 21).await else {
+        panic!("the start saves a run");
+    };
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    start_charge(&app, 22).await;
+    app.scope(async || workflow::resume(shipped(22), Shipped { carrier: "ups".into() }).await)
+        .await
+        .unwrap();
+
+    app.command("workflow:cancel --attribute tenant=acme --limit=1 --force")
+        .await
+        .assert_successful()
+        .assert_error_output_contains(&format!("Workflow run `{waiting}` cancelled."));
+}
+
 #[derive(Queueable)]
 struct ReadBankDetails;
 
