@@ -130,14 +130,26 @@ impl QueueFake {
         // Check outside the lock, since deserialization may reenter the application...
         records
             .into_iter()
-            .map(|record| Pushed {
-                job: dispatched::<J>(&record.payload.dispatched, record.payload.data, "job"),
-                id: record.payload.id,
-                connection: record.connection,
-                queue: record.queue,
-                delay: record.delay,
-                chain: JobList(record.payload.chain.jobs),
-                catch: CallbackList(record.payload.chain.catch),
+            .map(|record| {
+                let connection = record.payload.chain.connection.as_deref();
+                let queue = record.payload.chain.queue.as_deref();
+                let chain = record
+                    .payload
+                    .chain
+                    .jobs
+                    .into_iter()
+                    .map(|link| with_routing(link, connection, queue))
+                    .collect();
+
+                Pushed {
+                    job: dispatched::<J>(&record.payload.dispatched, record.payload.data, "job"),
+                    id: record.payload.id,
+                    connection: record.connection,
+                    queue: record.queue,
+                    delay: record.delay,
+                    chain: JobList(chain),
+                    catch: CallbackList(record.payload.chain.catch),
+                }
             })
             .collect()
     }
@@ -591,7 +603,12 @@ impl PushedBatch {
             self.0
                 .jobs
                 .iter()
-                .filter_map(|chain| chain.jobs.first().cloned())
+                .filter_map(|chain| {
+                    let link = chain.jobs.first()?.clone();
+                    let connection = self.0.options.connection.as_deref().or(chain.connection.as_deref());
+                    let queue = self.0.options.queue.as_deref().or(chain.queue.as_deref());
+                    Some(with_routing(link, connection, queue))
+                })
                 .collect(),
         )
     }
@@ -601,12 +618,20 @@ impl PushedBatch {
     /// The list is empty for a job that isn't a chain.
     #[must_use]
     pub fn chain(&self, index: usize) -> JobList {
+        let Some(chain) = self.0.jobs.get(index) else {
+            return JobList::default();
+        };
+        let connection = self.0.options.connection.as_deref().or(chain.connection.as_deref());
+        let queue = self.0.options.queue.as_deref().or(chain.queue.as_deref());
+
         JobList(
-            self.0
+            chain
                 .jobs
-                .get(index)
-                .map(|chain| chain.jobs.iter().skip(1).cloned().collect())
-                .unwrap_or_default(),
+                .iter()
+                .skip(1)
+                .cloned()
+                .map(|link| with_routing(link, connection, queue))
+                .collect(),
         )
     }
 
@@ -713,6 +738,13 @@ impl fmt::Debug for Dispatched {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Dispatched")
     }
+}
+
+fn with_routing(mut link: Link, connection: Option<&str>, queue: Option<&str>) -> Link {
+    if let Link::Batch { batch } = &mut link {
+        batch.inherit_routing(connection, queue);
+    }
+    link
 }
 
 /// The value decoded from its payload, with its models as they were dispatched, without their

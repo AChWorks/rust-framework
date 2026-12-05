@@ -100,6 +100,15 @@ impl BatchSpec {
         self.jobs.iter().flat_map(Chain::member_ids).collect()
     }
 
+    pub(crate) fn inherit_routing(&mut self, connection: Option<&str>, queue: Option<&str>) {
+        if self.options.connection.is_none() {
+            self.options.connection = connection.map(str::to_owned);
+        }
+        if self.options.queue.is_none() {
+            self.options.queue = queue.map(str::to_owned);
+        }
+    }
+
     pub(crate) async fn dispatch_after_commit(
         self,
         context: Context,
@@ -124,8 +133,7 @@ impl BatchSpec {
             let id = self.id;
             let continues = continuation.is_some();
             if let Some((chain, _)) = &continuation {
-                self.options.connection = self.options.connection.or_else(|| chain.connection.clone());
-                self.options.queue = self.options.queue.or_else(|| chain.queue.clone());
+                self.inherit_routing(chain.connection.as_deref(), chain.queue.as_deref());
             }
             self.options.continuation = continuation.map(|(chain, member_of)| Continuation { chain, member_of });
             if manager.fakes.record_batch(&self) {
