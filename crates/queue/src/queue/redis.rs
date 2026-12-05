@@ -15,6 +15,9 @@
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, UNIX_EPOCH};
 
+use tokio::sync::watch;
+
+use super::driver::{ReserveUntil, stopped};
 use super::{Driver, LEASE, QueueSizes, Reservation, ReservedJob};
 use crate::config::queue::RedisQueue;
 use crate::error::Result;
@@ -194,8 +197,17 @@ impl RedisDriver {
         self.redis.connection(&self.connection)
     }
 
-    async fn take(&self, connection: &Connection, queues: &[String], woken: Option<&str>) -> Result<Option<RedisJob>> {
+    async fn take(
+        &self,
+        connection: &Connection,
+        queues: &[String],
+        woken: Option<&str>,
+        stop: Option<&watch::Receiver<bool>>,
+    ) -> Result<Option<RedisJob>> {
         for queue in queues {
+            if stop.is_some_and(|stop| *stop.borrow()) {
+                return Ok(None);
+            }
             let now = unix_millis();
             let pop_notify = u8::from(woken != Some(key(queue, ":notify").as_str()));
             let reserved: Option<(String, u32, String)> = RESERVE
@@ -241,6 +253,66 @@ impl RedisDriver {
 
         Ok(notified.map(|[notify, _]| notify))
     }
+
+    async fn reserve_inner(
+        &self,
+        queues: &[String],
+        mut stop: Option<&mut watch::Receiver<bool>>,
+    ) -> Result<Option<RedisJob>> {
+        if queues.is_empty() || stop.as_deref().is_some_and(|stop| *stop.borrow()) {
+            return Ok(None);
+        }
+        let connection = self.connection()?;
+        if let Some(job) = self.take(&connection, queues, None, stop.as_deref()).await? {
+            return Ok(Some(job));
+        }
+
+        let Some(block_for) = self.block_for else {
+            return Ok(None);
+        };
+        if stop.as_deref().is_some_and(|stop| *stop.borrow()) {
+            return Ok(None);
+        }
+        let notify = match stop.as_deref_mut() {
+            Some(stop) => tokio::select! {
+                biased;
+                notified = self.wait(queues, block_for) => notified?,
+                () = stopped(stop) => return Ok(None),
+            },
+            None => self.wait(queues, block_for).await?,
+        };
+        let Some(notify) = notify else {
+            return Ok(None);
+        };
+        if stop.as_deref().is_some_and(|stop| *stop.borrow()) {
+            let () = crate::redis::client::cmd("RPUSH")
+                .arg(notify)
+                .arg(1)
+                .query_async(&mut connection.clone())
+                .await?;
+            return Ok(None);
+        }
+
+        let job = self.take(&connection, queues, Some(&notify), stop.as_deref()).await?;
+        // A higher-priority queue won, or shutdown stopped us before checking the waited queue, so put its token back.
+        let restore = job.as_ref().is_some_and(|job| key(&job.queue, ":notify") != notify)
+            || (job.is_none() && stop.as_deref().is_some_and(|stop| *stop.borrow()));
+        if restore {
+            let () = crate::redis::client::cmd("RPUSH")
+                .arg(notify)
+                .arg(1)
+                .query_async(&mut connection.clone())
+                .await?;
+        }
+
+        Ok(job)
+    }
+}
+
+impl ReserveUntil for RedisDriver {
+    async fn reserve_until(&self, queues: &[String], stop: &mut watch::Receiver<bool>) -> Result<Option<RedisJob>> {
+        self.reserve_inner(queues, Some(stop)).await
+    }
 }
 
 impl Driver for RedisDriver {
@@ -258,32 +330,7 @@ impl Driver for RedisDriver {
     }
 
     async fn reserve(&self, queues: &[String]) -> Result<Option<RedisJob>> {
-        if queues.is_empty() {
-            return Ok(None);
-        }
-        let connection = self.connection()?;
-        if let Some(job) = self.take(&connection, queues, None).await? {
-            return Ok(Some(job));
-        }
-
-        let Some(block_for) = self.block_for else {
-            return Ok(None);
-        };
-        let Some(notify) = self.wait(queues, block_for).await? else {
-            return Ok(None);
-        };
-
-        let job = self.take(&connection, queues, Some(&notify)).await?;
-        // A higher-priority queue won, so put the waited queue's token back...
-        if job.as_ref().is_some_and(|job| key(&job.queue, ":notify") != notify) {
-            let () = crate::redis::client::cmd("RPUSH")
-                .arg(notify)
-                .arg(1)
-                .query_async(&mut connection.clone())
-                .await?;
-        }
-
-        Ok(job)
+        self.reserve_inner(queues, None).await
     }
 
     async fn clear(&self, queue: &str) -> Result<u64> {

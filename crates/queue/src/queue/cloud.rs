@@ -5,8 +5,10 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
+use tokio::sync::watch;
 use tokio::time::Instant;
 
+use super::driver::{ReserveUntil, stopped};
 use super::sqs::{Opened, Reserved, Sqs, SqsDriver, SqsJob, released_for};
 use super::{Driver, Failed, QueueSizes, Reservation, ReservedJob};
 use crate::config::queue::CloudQueue;
@@ -58,13 +60,41 @@ impl Driver for CloudDriver {
     /// The agent serves one queue, so a worker for several queues receives from SQS itself.
     async fn reserve(&self, queues: &[String]) -> Result<Option<CloudJob>> {
         let source = match (&self.agent, queues) {
-            (Some(agent), [queue]) => self.next(agent, queue).await?.map(Source::Agent),
+            (Some(agent), [queue]) => self.next_until(agent, queue, None).await?.map(Source::Agent),
             _ => self.sqs.reserve(queues).await?.map(Source::Sqs),
         };
         let Some(source) = source else {
             return Ok(None);
         };
 
+        Ok(Some(self.start(source).await))
+    }
+
+    async fn clear(&self, queue: &str) -> Result<u64> {
+        self.sqs.clear(queue).await
+    }
+}
+
+impl ReserveUntil for CloudDriver {
+    async fn reserve_until(&self, queues: &[String], stop: &mut watch::Receiver<bool>) -> Result<Option<CloudJob>> {
+        let source = match (&self.agent, queues) {
+            (Some(agent), [queue]) => self.next_until(agent, queue, Some(stop)).await?.map(Source::Agent),
+            _ => self.sqs.reserve_until(queues, stop).await?.map(Source::Sqs),
+        };
+        let Some(source) = source else {
+            return Ok(None);
+        };
+
+        Ok(Some(self.start(source).await))
+    }
+}
+
+impl CloudDriver {
+    async fn queued(&self, queue: &str) {
+        self.events.queue("queued", queue, timestamp(), None).await;
+    }
+
+    async fn start(&self, source: Source) -> CloudJob {
         let job = CloudJob {
             queue: match &source {
                 Source::Sqs(job) => job.queue().to_owned(),
@@ -79,23 +109,21 @@ impl Driver for CloudDriver {
             .queue("started", &job.queue, job.started_at.clone(), None)
             .await;
 
-        Ok(Some(job))
+        job
     }
 
-    async fn clear(&self, queue: &str) -> Result<u64> {
-        self.sqs.clear(queue).await
-    }
-}
-
-impl CloudDriver {
-    async fn queued(&self, queue: &str) {
-        self.events.queue("queued", queue, timestamp(), None).await;
-    }
-
-    async fn next(&self, agent: &Arc<Agent>, queue: &str) -> Result<Option<AgentJob>> {
+    async fn next_until(
+        &self,
+        agent: &Arc<Agent>,
+        queue: &str,
+        mut stop: Option<&mut watch::Receiver<bool>>,
+    ) -> Result<Option<AgentJob>> {
         let sqs = &self.sqs.0;
         loop {
-            let Some(message) = agent.next(sqs, queue).await? else {
+            if stop.as_deref().is_some_and(|stop| *stop.borrow()) {
+                return Ok(None);
+            }
+            let Some(message) = agent.next_until(sqs, queue, stop.as_deref_mut()).await? else {
                 return Ok(None);
             };
             match sqs.open(message.body, message.received).await? {
@@ -109,7 +137,7 @@ impl CloudDriver {
                     }));
                 }
                 Opened::Early { envelope, wait } => {
-                    // A spawned hop finishes when the worker stops, so it can't send a copy and keep the message...
+                    // A spawned hop finishes if this future is dropped, so it can't send a copy and keep the message...
                     let (sqs, agent) = (Arc::clone(sqs), Arc::clone(agent));
                     crate::task::spawn(async move {
                         sqs.send(&message.url, envelope, wait, None).await?;
@@ -300,21 +328,44 @@ impl Agent {
         Err(crate::error::fail("the Laravel Cloud agent needs a Unix socket"))
     }
 
-    async fn next(&self, sqs: &Sqs, queue: &str) -> Result<Option<AgentMessage>> {
+    async fn next_until(
+        &self,
+        sqs: &Sqs,
+        queue: &str,
+        mut stop: Option<&mut watch::Receiver<bool>>,
+    ) -> Result<Option<AgentMessage>> {
         let mut waits = [Duration::ZERO, Duration::from_millis(500)].into_iter();
         let response = loop {
-            let sent = self
+            if stop.as_deref().is_some_and(|stop| *stop.borrow()) {
+                return Ok(None);
+            }
+            let request = self
                 .client
                 .get("http://localhost/next")
                 .timeout(Self::NEXT_TIMEOUT)
-                .send()
-                .await;
+                .send();
+            let sent = match stop.as_deref_mut() {
+                Some(stop) => tokio::select! {
+                    biased;
+                    sent = request => sent,
+                    () = stopped(stop) => return Ok(None),
+                },
+                None => request.await,
+            };
             let retry = match &sent {
                 Ok(response) => !response.status().is_success(),
                 Err(_) => true,
             };
             match waits.next() {
-                Some(wait) if retry => tokio::time::sleep(wait).await,
+                Some(wait) if retry => match stop.as_deref_mut() {
+                    Some(stop) if *stop.borrow() => return Ok(None),
+                    Some(stop) => tokio::select! {
+                        biased;
+                        () = stopped(stop) => return Ok(None),
+                        () = tokio::time::sleep(wait) => {}
+                    },
+                    None => tokio::time::sleep(wait).await,
+                },
                 _ => break sent,
             }
         };
@@ -616,5 +667,94 @@ mod tests {
         );
         assert_eq!(logged[1]["fields"]["job"], "App\\Jobs\\SendInvoice");
         assert_eq!(logged[1]["fields"]["queue"], "emails");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agent_next_finishes_a_claimed_response_on_stop_and_cancels_a_long_poll() {
+        use tokio::io::AsyncReadExt;
+        use tokio::net::UnixListener;
+        use tokio::sync::oneshot;
+
+        crate::tls::install_crypto_provider();
+        let directory = std::env::temp_dir().join(format!("laravel-cloud-stop-{}", crate::str::uuid7()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let socket = directory.join("agent.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+
+        let (headers_sent_tx, headers_sent_rx) = oneshot::channel();
+        let (send_body_tx, send_body_rx) = oneshot::channel();
+        let (second_connected_tx, second_connected_rx) = oneshot::channel();
+        let server = tokio::spawn(async move {
+            // First request: return 200 OK headers, then wait before sending the JSON body.
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 512];
+            let _ = stream.read(&mut buf).await.unwrap();
+            let body = r#"{"messageId":"m1","queueUrl":"https://sqs.test/q","body":"{\"job\":\"ok\"}"}"#;
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{{",
+                body.len()
+            );
+            stream.write_all(headers.as_bytes()).await.unwrap();
+            stream.flush().await.unwrap();
+            let _ = headers_sent_tx.send(());
+            let _ = send_body_rx.await;
+            stream.write_all(&body.as_bytes()[1..]).await.unwrap();
+            stream.flush().await.unwrap();
+
+            // Second request: hold the connection open like an idle long poll.
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = stream.read(&mut buf).await.unwrap();
+            let _ = second_connected_tx.send(());
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+
+        let sqs = Arc::new(
+            Sqs::connect(
+                &crate::config::queue::SqsQueue::new()
+                    .region("us-east-1")
+                    .credentials("k", "s"),
+            )
+            .await,
+        );
+        let agent = Agent::new(&socket).unwrap();
+
+        // Stop fires after 200 OK headers arrive but before the body arrives: must still return the job.
+        let (stop_tx, mut stop_rx) = watch::channel(false);
+        let claimed = tokio::spawn({
+            let socket = socket.clone();
+            let sqs_ref = Arc::clone(&sqs);
+            async move {
+                let agent = Agent::new(&socket).unwrap();
+                agent.next_until(&sqs_ref, "default", Some(&mut stop_rx)).await
+            }
+        });
+        headers_sent_rx.await.unwrap();
+        // Let reqwest finish reading the 200 OK response headers and enter response.bytes().
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        stop_tx.send_replace(true);
+        let _ = send_body_tx.send(());
+        let message = claimed
+            .await
+            .unwrap()
+            .unwrap()
+            .expect("a 200 OK response from the Cloud agent must not be dropped on stop");
+        assert_eq!(message.id, "m1");
+        assert_eq!(message.body, r#"{"job":"ok"}"#);
+
+        // Stop fires while a long poll has not responded yet: cancels promptly.
+        let (stop_tx, mut stop_rx) = watch::channel(false);
+        let poll = tokio::spawn(async move { agent.next_until(&sqs, "default", Some(&mut stop_rx)).await });
+        second_connected_rx.await.unwrap();
+        stop_tx.send_replace(true);
+        let result = tokio::time::timeout(Duration::from_secs(2), poll)
+            .await
+            .expect("canceling an idle Cloud agent long poll shouldn't wait for NEXT_TIMEOUT")
+            .unwrap()
+            .unwrap();
+        assert!(result.is_none());
+
+        server.abort();
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

@@ -561,7 +561,10 @@ impl QueueManager {
 async fn built_in(services: Container, definition: ConnectionDefinition) -> Result<Arc<dyn ErasedDriver>> {
     match definition.config() {
         #[cfg(feature = "database")]
-        ConnectionConfig::Database(config) => Ok(Arc::new(database::Jobs::new(database::manager(&services)?, config))),
+        ConnectionConfig::Database(config) => Ok(Arc::new(driver::BuiltIn(database::Jobs::new(
+            database::manager(&services)?,
+            config,
+        )))),
         #[cfg(not(feature = "database"))]
         ConnectionConfig::Database(_) => Err(crate::error::fail(
             "the database queue needs a database driver feature: `database-sqlite`, `database-postgres` or `database-mysql`",
@@ -571,14 +574,16 @@ async fn built_in(services: Container, definition: ConnectionDefinition) -> Resu
             let redis = services
                 .built::<crate::redis::RedisManager>()
                 .ok_or_else(|| crate::error::fail("the Redis queue needs the Redis manager"))?;
-            Ok(Arc::new(redis::RedisDriver::new(redis, config)))
+            Ok(Arc::new(driver::BuiltIn(redis::RedisDriver::new(redis, config))))
         }
         #[cfg(not(feature = "redis"))]
         ConnectionConfig::Redis(_) => Err(crate::error::fail("the `redis` queue driver needs the `redis` feature")),
         #[cfg(feature = "sqs")]
-        ConnectionConfig::Sqs(config) => Ok(Arc::new(sqs::SqsDriver(Arc::new(sqs::Sqs::connect(config).await)))),
+        ConnectionConfig::Sqs(config) => Ok(Arc::new(driver::BuiltIn(sqs::SqsDriver(Arc::new(
+            sqs::Sqs::connect(config).await,
+        ))))),
         #[cfg(feature = "sqs")]
-        ConnectionConfig::Cloud(config) => Ok(Arc::new(cloud::CloudDriver::connect(config).await?)),
+        ConnectionConfig::Cloud(config) => Ok(Arc::new(driver::BuiltIn(cloud::CloudDriver::connect(config).await?))),
         #[cfg(not(feature = "sqs"))]
         ConnectionConfig::Sqs(_) | ConnectionConfig::Cloud(_) => Err(crate::error::fail(format!(
             "the `{}` queue driver needs the `sqs` feature",

@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tracing::Instrument;
@@ -59,8 +60,12 @@ impl Worker {
         })
     }
 
-    pub(crate) async fn reserve(&self, queues: &[String]) -> Result<Option<Reserved>> {
-        self.driver.reserve(queues).await
+    pub(crate) async fn reserve(
+        &self,
+        queues: &[String],
+        stop: &mut watch::Receiver<bool>,
+    ) -> Result<Option<Reserved>> {
+        self.driver.reserve(queues, stop).await
     }
 
     pub(crate) async fn process(&self, job: Reserved) -> Result<Processed> {

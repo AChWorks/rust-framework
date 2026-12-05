@@ -2,7 +2,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Timestamp;
+use tokio::sync::watch;
 
+use super::driver::ReserveUntil;
 use super::{Driver, JobId, LEASE, QueueSizes, Reservation, ReservedJob};
 use crate::clock::system_timestamp;
 use crate::config::queue::{DatabaseFailedJobs, DatabaseQueue};
@@ -96,6 +98,23 @@ impl Driver for Jobs {
             oldest_pending: pending.order_by("id").value::<Timestamp>("created_at").await?,
             approximate: false,
         }))
+    }
+}
+
+impl ReserveUntil for Jobs {
+    async fn reserve_until(&self, queues: &[String], stop: &mut watch::Receiver<bool>) -> Result<Option<Reserved>> {
+        let connection = connection(&self.database, self.connection.as_deref())?;
+        let table = Table(connection.table(self.table.as_str()));
+        for queue in queues {
+            if *stop.borrow() {
+                return Ok(None);
+            }
+            if let Some(job) = table.reserve(&connection, queue).await? {
+                return Ok(Some(job));
+            }
+        }
+
+        Ok(None)
     }
 }
 
@@ -417,6 +436,67 @@ mod tests {
         );
         let sizes = jobs.sizes("default").await.unwrap().unwrap();
         assert_eq!((sizes.reserved, sizes.delayed), (0, 1), "{sizes:?}");
+
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(feature = "database-sqlite")]
+    #[tokio::test]
+    async fn stopping_mid_reserve_returns_an_in_flight_claim() {
+        use std::pin::pin;
+        use std::task::{Context, Poll, Waker};
+
+        use crate::config::database::{ConnectionConfig, Database};
+
+        let directory = std::env::temp_dir().join(format!("laravel-queue-stop-{}", JobId::generate()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let mut config = Database {
+            default: "sqlite".into(),
+            ..Database::default()
+        };
+        let url = format!("sqlite://{}?mode=rwc", directory.join("queue.sqlite").display());
+        config.add_connection("sqlite", ConnectionConfig::new(url));
+        let database = Arc::new(DatabaseManager::new(&config, &directory));
+        database
+            .default_connection()
+            .unwrap()
+            .query(
+                "CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, queue VARCHAR(255) NOT NULL, \
+                 payload TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, reserved_at DATETIME, \
+                 available_at DATETIME NOT NULL, created_at DATETIME NOT NULL)",
+            )
+            .statement()
+            .await
+            .unwrap();
+        let jobs = Jobs::new(database, &DatabaseQueue::new());
+        let queues = ["default".to_owned()];
+        jobs.push("default", r#"{"job":"in-flight"}"#.into(), Duration::ZERO)
+            .await
+            .unwrap();
+
+        let (stop_tx, mut stop_rx) = watch::channel(false);
+        let reserved = {
+            let mut reserve = pin!(jobs.reserve_until(&queues, &mut stop_rx));
+            let mut cx = Context::from_waker(Waker::noop());
+            let first_poll = reserve.as_mut().poll(&mut cx);
+            // Signal shutdown while the UPDATE ... RETURNING query is in flight.
+            stop_tx.send_replace(true);
+            match first_poll {
+                Poll::Ready(result) => result.unwrap(),
+                Poll::Pending => reserve.await.unwrap(),
+            }
+        };
+        let reserved = reserved.expect("an in-flight database claim must not be dropped on stop");
+        assert_eq!(reserved.attempts(), 1);
+        assert_eq!(reserved.payload(), r#"{"job":"in-flight"}"#);
+
+        // A new reserve after stop is already set returns None without touching remaining jobs.
+        jobs.push("default", r#"{"job":"after-stop"}"#.into(), Duration::ZERO)
+            .await
+            .unwrap();
+        assert!(jobs.reserve_until(&queues, &mut stop_rx).await.unwrap().is_none());
+        let sizes = jobs.sizes("default").await.unwrap().unwrap();
+        assert_eq!((sizes.pending, sizes.reserved), (1, 1), "{sizes:?}");
 
         std::fs::remove_dir_all(directory).unwrap();
     }

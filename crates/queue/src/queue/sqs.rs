@@ -25,7 +25,9 @@ use aws_sdk_sqs::error::{DisplayErrorContext, ProvideErrorMetadata};
 use aws_sdk_sqs::types::{MessageSystemAttributeName, QueueAttributeName, SendMessageBatchRequestEntry};
 use aws_smithy_http_client::tls::{Provider, rustls_provider::CryptoMode};
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 
+use super::driver::{ReserveUntil, stopped};
 use super::payload::unix_now;
 use super::{Driver, LEASE, QueueSizes, Reservation, ReservedJob};
 use crate::cache::Repository;
@@ -315,19 +317,33 @@ impl Sqs {
         }))
     }
 
-    async fn receive(self: &Arc<Self>, queue: &str) -> Result<Option<SqsJob>> {
+    async fn receive_until(
+        self: &Arc<Self>,
+        queue: &str,
+        mut stop: Option<&mut watch::Receiver<bool>>,
+    ) -> Result<Option<SqsJob>> {
         let url = self.url(queue).await?;
         loop {
-            let output = self
+            if stop.as_deref().is_some_and(|stop| *stop.borrow()) {
+                return Ok(None);
+            }
+            let request = self
                 .client
                 .receive_message()
                 .queue_url(&url)
                 .max_number_of_messages(1)
                 .visibility_timeout(VISIBILITY)
                 .message_system_attribute_names(MessageSystemAttributeName::ApproximateReceiveCount)
-                .send()
-                .await
-                .map_err(|error| failure("receive a job from", &url, &error))?;
+                .send();
+            let output = match stop.as_deref_mut() {
+                Some(stop) => tokio::select! {
+                    biased;
+                    output = request => output,
+                    () = stopped(stop) => return Ok(None),
+                },
+                None => request.await,
+            }
+            .map_err(|error| failure("receive a job from", &url, &error))?;
             let Some(message) = output.messages.and_then(|messages| messages.into_iter().next()) else {
                 return Ok(None);
             };
@@ -350,7 +366,7 @@ impl Sqs {
                     }));
                 }
                 Opened::Early { envelope, wait } => {
-                    // A spawned hop finishes when the worker stops, so it can't send a copy and keep the message...
+                    // A spawned hop finishes if this future is dropped, so it can't send a copy and keep the message...
                     let (sqs, url) = (Arc::clone(self), url.clone());
                     crate::task::spawn(async move {
                         sqs.send(&url, envelope, wait, None).await?;
@@ -427,7 +443,7 @@ impl Driver for SqsDriver {
 
     async fn reserve(&self, queues: &[String]) -> Result<Option<SqsJob>> {
         for queue in queues {
-            if let Some(job) = self.0.receive(queue).await? {
+            if let Some(job) = self.0.receive_until(queue, None).await? {
                 return Ok(Some(job));
             }
         }
@@ -447,6 +463,21 @@ impl Driver for SqsDriver {
             .map_err(|error| failure("purge", &url, &error))?;
 
         Ok(count)
+    }
+}
+
+impl ReserveUntil for SqsDriver {
+    async fn reserve_until(&self, queues: &[String], stop: &mut watch::Receiver<bool>) -> Result<Option<SqsJob>> {
+        for queue in queues {
+            if *stop.borrow() {
+                return Ok(None);
+            }
+            if let Some(job) = self.0.receive_until(queue, Some(stop)).await? {
+                return Ok(Some(job));
+            }
+        }
+
+        Ok(None)
     }
 }
 
