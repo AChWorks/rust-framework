@@ -12,7 +12,18 @@ use serde::{Serialize, Serializer};
 use tower::ServiceExt;
 
 static STOPPED: AtomicBool = AtomicBool::new(false);
+static WAITING_STOPPED: AtomicBool = AtomicBool::new(false);
+static BACKPRESSURED_STOPPED: AtomicBool = AtomicBool::new(false);
+static DISCARDED_PRODUCER_POLLED: AtomicBool = AtomicBool::new(false);
 static ABANDONED_PRODUCER_RAN: AtomicBool = AtomicBool::new(false);
+
+struct SetsOnDrop(&'static AtomicBool);
+
+impl Drop for SetsOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
 
 struct Unserializable;
 
@@ -54,13 +65,35 @@ fn app(reported: Arc<Mutex<Vec<String>>>) -> Application {
                 });
                 route.get("/endless", || async {
                     Streamed::channel(|sender| async move {
+                        let _stopped = SetsOnDrop(&STOPPED);
                         loop {
-                            if let Err(error) = sender.send("tick").await {
-                                STOPPED.store(true, Ordering::SeqCst);
-                                return Err(error);
-                            }
+                            sender.send("tick").await?;
                             tokio::time::sleep(Duration::from_millis(5)).await;
                         }
+                    })
+                });
+                route.get("/waiting", || async {
+                    Streamed::channel(|sender| async move {
+                        let _stopped = SetsOnDrop(&WAITING_STOPPED);
+                        sender.send("listening").await?;
+                        std::future::pending::<()>().await;
+                        Ok(())
+                    })
+                });
+                route.get("/backpressured", || async {
+                    Streamed::channel(|sender| async move {
+                        let _stopped = SetsOnDrop(&BACKPRESSURED_STOPPED);
+                        for _ in 0..32 {
+                            sender.send("chunk").await?;
+                        }
+                        Ok(())
+                    })
+                });
+                route.get("/discarded", || async {
+                    Streamed::channel(|sender| async move {
+                        DISCARDED_PRODUCER_POLLED.store(true, Ordering::SeqCst);
+                        sender.send("never").await?;
+                        Ok(())
                     })
                 });
                 route.get("/abandoned", || async {
@@ -176,6 +209,127 @@ async fn producers_stop_when_the_client_goes() {
     })
     .await
     .expect("the producer stops");
+    assert!(reported.lock().unwrap().is_empty(), "a client leaving isn't a failure");
+}
+
+#[tokio::test]
+async fn producers_waiting_for_something_to_send_stop_when_the_client_goes() {
+    let reported = Arc::default();
+    let request = http::Request::get("/api/waiting")
+        .header("host", "localhost")
+        .body(laravel::axum::body::Body::empty())
+        .unwrap();
+    let response = app(Arc::clone(&reported)).into_router().oneshot(request).await.unwrap();
+
+    let mut body = response.into_body();
+    body.frame().await.unwrap().unwrap();
+    drop(body);
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !WAITING_STOPPED.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the producer stops");
+    assert!(reported.lock().unwrap().is_empty(), "a client leaving isn't a failure");
+}
+
+#[tokio::test]
+async fn producers_blocked_on_backpressure_stop_when_the_client_goes() {
+    let reported = Arc::default();
+    let request = http::Request::get("/api/backpressured")
+        .header("host", "localhost")
+        .body(laravel::axum::body::Body::empty())
+        .unwrap();
+    let response = app(Arc::clone(&reported)).into_router().oneshot(request).await.unwrap();
+
+    let mut body = response.into_body();
+    body.frame().await.unwrap().unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(
+        !BACKPRESSURED_STOPPED.load(Ordering::SeqCst),
+        "still blocked on full buffer"
+    );
+    drop(body);
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !BACKPRESSURED_STOPPED.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the producer stops");
+    assert!(reported.lock().unwrap().is_empty(), "a client leaving isn't a failure");
+}
+
+#[tokio::test]
+async fn producers_do_not_poll_when_the_response_is_dropped_immediately() {
+    let reported = Arc::default();
+    let request = http::Request::get("/api/discarded")
+        .header("host", "localhost")
+        .body(laravel::axum::body::Body::empty())
+        .unwrap();
+    let response = app(Arc::clone(&reported)).into_router().oneshot(request).await.unwrap();
+    drop(response);
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!DISCARDED_PRODUCER_POLLED.load(Ordering::SeqCst));
+    assert!(reported.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn streamed_sender_closed_notifies_background_work_on_disconnect() {
+    let reported = Arc::new(Mutex::new(Vec::<String>::new()));
+    let finished = Arc::new(tokio::sync::Notify::new());
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing({
+            let finished = Arc::clone(&finished);
+            move |routing, _| {
+                routing.api(|route: &mut Router| {
+                    route.get("/background", move || {
+                        let finished = Arc::clone(&finished);
+                        async move {
+                            Streamed::channel(async move |sender| {
+                                laravel::task::background(async move {
+                                    sender.send("started").await?;
+                                    tokio::select! {
+                                        biased;
+                                        () = sender.closed() => {}
+                                        () = std::future::pending::<()>() => {}
+                                    }
+                                    tokio::task::yield_now().await;
+                                    finished.notify_one();
+                                    Ok(())
+                                })
+                            })
+                        }
+                    });
+                });
+            }
+        })
+        .with_errors({
+            let reported = Arc::clone(&reported);
+            move |errors, _| {
+                errors.report_all(move |error| reported.lock().unwrap().push(error.to_string()));
+            }
+        })
+        .create();
+
+    let request = http::Request::get("/api/background")
+        .header("host", "localhost")
+        .body(laravel::axum::body::Body::empty())
+        .unwrap();
+    let response = app.into_router().oneshot(request).await.unwrap();
+    let mut body = response.into_body();
+    let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+    assert_eq!(&first[..], b"started");
+    drop(body);
+
+    tokio::time::timeout(Duration::from_secs(2), finished.notified())
+        .await
+        .expect("background task sees closed() and finishes async cleanup");
     assert!(reported.lock().unwrap().is_empty(), "a client leaving isn't a failure");
 }
 

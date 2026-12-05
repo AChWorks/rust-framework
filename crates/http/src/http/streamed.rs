@@ -65,10 +65,12 @@ impl Streamed {
     /// in the request's context, so helpers such as `view()` work inside it. The task starts when
     /// Laravel builds the response from this value.
     ///
-    /// [`Sender::send`] fails once the client disconnects, so `?` stops the producer without
-    /// reporting anything. When the producer returns any other error, or panics, Laravel
-    /// [reports](crate::errors) it and ends the response early, so the client can tell that
-    /// the response was cut short.
+    /// Once the client disconnects, Laravel drops the producer at its current `.await`, and
+    /// [`Sender::send`] fails with [`ClientGone`] without reporting an error. For work that must
+    /// finish or clean up asynchronously after a client leaves, move the [`Sender`] into
+    /// [`laravel::task::background`](crate::task::background) and watch [`Sender::closed`]. When
+    /// the producer returns any other error, or panics, Laravel [reports](crate::errors) it and
+    /// ends the response early, so the client can tell that the response was cut short.
     pub fn channel<F, Fut>(produce: F) -> Self
     where
         F: FnOnce(Sender) -> Fut,
@@ -77,12 +79,7 @@ impl Streamed {
         let (sender, receiver) = mpsc::channel::<std::result::Result<Bytes, StreamFailed>>(16);
         let failures = sender.clone();
         let produced = produce(Sender(sender));
-
-        let producer = async move {
-            if produce_failed(produced).await {
-                let _ = failures.send(Err(StreamFailed)).await;
-            }
-        };
+        let producer = run_producer(produced, failures, Err(StreamFailed));
 
         let chunks = stream::unfold(receiver, |mut receiver| async move {
             receiver.recv().await.map(|chunk| (chunk, receiver))
@@ -143,13 +140,23 @@ impl Sender {
     ///
     /// # Errors
     ///
-    /// Fails with [`ClientGone`], a `499`, once the client disconnects, so `?` stops the producer.
-    /// [`Streamed::channel`] doesn't report that error.
+    /// Fails with [`ClientGone`], a `499`, once the client disconnects. [`Streamed::channel`]
+    /// drops its producer task on disconnect and doesn't report [`ClientGone`].
     pub async fn send(&self, chunk: impl Into<Bytes>) -> Result<()> {
         self.0
             .send(Ok(chunk.into()))
             .await
             .map_err(|_| Error::new(499, ClientGone))
+    }
+
+    /// Wait until the client disconnects and the response stops reading chunks.
+    ///
+    /// Inside [`Streamed::channel`]'s own closure, Laravel already drops the producer on
+    /// disconnect. Use `closed` when you move the `Sender` into another task, such as
+    /// [`laravel::task::background`](crate::task::background), that must stop waiting on upstream
+    /// work when the client leaves and still run async cleanup afterward.
+    pub async fn closed(&self) {
+        self.0.closed().await;
     }
 }
 
@@ -175,9 +182,23 @@ pub(super) fn report(error: Error) {
     }
 }
 
+/// Run a channel response's producer until it finishes or the client disconnects. A disconnected
+/// client isn't a failure; any other error or panic is reported, and `failed` is sent so the
+/// response ends early.
+pub(super) async fn run_producer<T>(produced: impl Future<Output = Result<()>>, failures: mpsc::Sender<T>, failed: T) {
+    let errored = tokio::select! {
+        biased;
+        () = failures.closed() => false,
+        errored = produce_failed(produced) => errored,
+    };
+    if errored {
+        let _ = failures.send(failed).await;
+    }
+}
+
 /// Run a channel response's producer, and report whether it failed. A disconnected client isn't a
 /// failure, and any other error or panic is reported.
-pub(super) async fn produce_failed(produced: impl Future<Output = Result<()>>) -> bool {
+async fn produce_failed(produced: impl Future<Output = Result<()>>) -> bool {
     let error = match panic::catch_unwind(produced).await {
         Ok(Ok(())) => return false,
         Ok(Err(error)) if error.is::<ClientGone>() => return false,

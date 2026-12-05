@@ -24,7 +24,7 @@ use tokio::sync::mpsc;
 
 use super::html::Html;
 use super::response_headers::PendingHeaders;
-use super::streamed::{produce_failed, report, spawn_producer};
+use super::streamed::{report, run_producer, spawn_producer};
 
 /// A stream of server-sent events, sent as a response.
 ///
@@ -100,10 +100,12 @@ impl EventStream {
     /// in the request's context, so helpers such as `view()` work inside it and errors propagate
     /// with `?`. The task starts when Laravel builds the response from this value.
     ///
-    /// [`Sender::send`] fails with [`ClientGone`] once the client disconnects, so `?` stops the
-    /// producer without reporting anything. When the producer returns any other error, or panics,
-    /// Laravel [reports](crate::errors) it and ends the stream early without sending the end
-    /// event.
+    /// Once the client disconnects, Laravel drops the producer at its current `.await`, and
+    /// [`Sender::send`] fails with [`ClientGone`] without reporting an error. For work that must
+    /// finish or clean up asynchronously after a client leaves, move the [`Sender`] into
+    /// [`laravel::task::background`](crate::task::background) and watch [`Sender::closed`]. When
+    /// the producer returns any other error, or panics, Laravel [reports](crate::errors) it and
+    /// ends the stream early without sending the end event.
     ///
     /// ```no_run
     /// use laravel::http::sse::{Event, EventStream};
@@ -124,12 +126,7 @@ impl EventStream {
         let (sender, receiver) = mpsc::channel::<ChannelItem>(16);
         let failures = sender.clone();
         let produced = produce(Sender(sender));
-
-        let producer = async move {
-            if produce_failed(produced).await {
-                let _ = failures.send(ChannelItem::Failed).await;
-            }
-        };
+        let producer = run_producer(produced, failures, ChannelItem::Failed);
 
         let events = stream::unfold(receiver, |mut receiver| async move {
             receiver.recv().await.map(|item| (item, receiver))
@@ -172,13 +169,23 @@ impl Sender {
     ///
     /// # Errors
     ///
-    /// Fails with [`ClientGone`], a `499`, once the client disconnects, so `?` stops the producer.
-    /// [`EventStream::channel`] doesn't report that error.
+    /// Fails with [`ClientGone`], a `499`, once the client disconnects. [`EventStream::channel`]
+    /// drops its producer task on disconnect and doesn't report [`ClientGone`].
     pub async fn send(&self, event: impl Into<Event>) -> Result<()> {
         self.0
             .send(ChannelItem::Event(event.into()))
             .await
             .map_err(|_| Error::new(499, ClientGone))
+    }
+
+    /// Wait until the client disconnects and the response stops reading events.
+    ///
+    /// Inside [`EventStream::channel`]'s own closure, Laravel already drops the producer on
+    /// disconnect. Use `closed` when you move the `Sender` into another task, such as
+    /// [`laravel::task::background`](crate::task::background), that must stop waiting on upstream
+    /// work when the client leaves and still run async cleanup afterward.
+    pub async fn closed(&self) {
+        self.0.closed().await;
     }
 }
 
