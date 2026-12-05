@@ -6,6 +6,28 @@ When upgrading across multiple versions, apply each version section between your
 
 ---
 
+<a name="unreleased"></a>
+## Unreleased
+
+### Behavioral changes and optional cleanups
+
+- **Fallbacks handle only `GET` and `HEAD`.** Any other request to an unknown URI, such as a form posted to a page that doesn't exist, now gets a `404` without running the fallback or its middleware, so it no longer gets a `419` from `PreventRequestForgery`. If a fallback must accept other methods, such as one that forwards requests to another application, register it with `route.any("/{*path}", ..)` instead.
+- **Laravel answers unknown API URIs with a JSON `404`.** When your application registers API routes, Laravel registers a fallback under the API prefix, so a request for a URI such as `/api/missing` gets `{"message":"Not Found"}` without starting a session. A fallback in `src/routes/api.rs` still takes its place. `route:list` now lists `/api/{fallback}`.
+- **API routes answer a wrong method with a JSON `405`.** A request such as `POST /api/version` for a `GET` route now gets `{"message":"Method Not Allowed"}` instead of an HTML page.
+- **Remove the fallback workarounds (optional).** Remove `.without_middleware::<PreventRequestForgery>()` from the fallback in `src/routes/web.rs`, and remove `route.fallback(async || laravel::abort(404))` from `src/routes/api.rs`:
+
+```rust
+// Before
+route
+    .fallback(async || laravel::abort(404))
+    .without_middleware::<PreventRequestForgery>();
+
+// After
+route.fallback(async || laravel::abort(404));
+```
+
+---
+
 <a name="v0-2-0"></a>
 ## v0.2.0
 

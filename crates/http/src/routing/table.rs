@@ -737,19 +737,32 @@ fn compile_paths<B: BoundaryLayer>(
     public_path: &Path,
     assets: Arc<Assets>,
 ) -> axum::Router {
-    let mut by_path: IndexMap<String, MethodRouter> = IndexMap::new();
+    let mut by_path: IndexMap<String, (MethodRouter, Option<&Route>)> = IndexMap::new();
 
     for (route, paths) in routes {
         let compiled = compile_route(route, middleware, serving);
 
         for path in paths {
-            let method_router = by_path.entry(path).or_default();
+            let (method_router, api_route) = by_path.entry(path).or_default();
             *method_router = std::mem::take(method_router).merge(compiled.clone());
+            if route.group == Some(Group::Api) {
+                api_route.get_or_insert(route);
+            }
         }
     }
 
     let mut router = axum::Router::new();
-    for (path, method_router) in by_path {
+    for (path, (method_router, api_route)) in by_path {
+        // A path with an API route answers other methods for that route, so its `405` is JSON...
+        let method_router = match api_route {
+            Some(route) => {
+                method_router.fallback_service(axum::routing::any(method_not_allowed).layer(WithCurrentRoute {
+                    route: identity(route),
+                    limits: Limits::default(),
+                }))
+            }
+            None => method_router,
+        };
         router = router.route(&path, method_router);
     }
 
@@ -788,22 +801,24 @@ fn compile_paths<B: BoundaryLayer>(
                 }
             }
         }))
-        // Axum adds Allow, and OPTIONS returns it with a successful response instead of a 405...
-        .method_not_allowed_fallback(|method: Method| async move {
-            if method == Method::OPTIONS {
-                StatusCode::OK.into_response()
-            } else {
-                abort(405).into_response()
-            }
-        })
+        .method_not_allowed_fallback(method_not_allowed)
 }
 
-async fn not_found() -> Error {
+/// Axum adds `Allow`, and `OPTIONS` returns it with a successful response instead of a `405`.
+async fn method_not_allowed(method: Method) -> axum::response::Response {
+    if method == Method::OPTIONS {
+        StatusCode::OK.into_response()
+    } else {
+        abort(405).into_response()
+    }
+}
+
+pub(super) async fn not_found() -> Error {
     abort(404)
 }
 
-fn compile_route<B: BoundaryLayer>(route: &Route, middleware: &MiddlewareConfig, serving: &Serving<B>) -> MethodRouter {
-    let identity = Arc::new(RouteIdentity {
+fn identity(route: &Route) -> Arc<RouteIdentity> {
+    Arc::new(RouteIdentity {
         handler: route.target.handler(),
         handler_name: route.target.to_string(),
         uri: Arc::from(route.uri.as_str()),
@@ -813,15 +828,20 @@ fn compile_route<B: BoundaryLayer>(route: &Route, middleware: &MiddlewareConfig,
         scoped_bindings: route.scoped_bindings,
         fields: super::pattern::fields(&route.uri),
         location: route.location,
-    });
+    })
+}
+
+fn compile_route<B: BoundaryLayer>(route: &Route, middleware: &MiddlewareConfig, serving: &Serving<B>) -> MethodRouter {
+    let identity = identity(route);
 
     let group_middleware = group_middleware(route, middleware);
     let limits = route.middleware.limits().or(group_middleware.limits());
+    let is_fallback = matches!(route.target, Target::Fallback(_));
 
     // When a route has no group or route middleware (the common case for API routes), fuse
     // `WithCurrentRoute`, `ResponseBoundary`, and `limits::Enforce` into one `.route_layer(...)`
     // so Axum doesn't erase each layer into a separate boxed `Route`.
-    if route.middleware.is_empty() && group_middleware.is_empty() {
+    if route.middleware.is_empty() && group_middleware.is_empty() && !is_fallback {
         return route.handler.clone().route_layer(
             tower::ServiceBuilder::new()
                 .layer(WithCurrentRoute {
@@ -837,13 +857,19 @@ fn compile_route<B: BoundaryLayer>(route: &Route, middleware: &MiddlewareConfig,
     let boundary = |method: MethodRouter| method.route_layer(serving.boundary.clone());
     let handler = route.handler.clone().layer(limits::Enforce);
     let handler = route.middleware.apply_to_route(boundary(handler), &boundary);
+    let handler = group_middleware.apply_to_route(handler, &boundary);
+    let current_route = WithCurrentRoute {
+        route: identity,
+        limits,
+    };
 
-    group_middleware
-        .apply_to_route(handler, &boundary)
-        .route_layer(WithCurrentRoute {
-            route: identity,
-            limits,
-        })
+    // A fallback's other methods skip its middleware but keep its route, so a `404` under the API
+    // prefix renders as JSON...
+    if is_fallback {
+        handler.fallback(not_found).layer(current_route)
+    } else {
+        handler.route_layer(current_route)
+    }
 }
 
 /// Records the route that matched, and its parameters, before the route's middleware run.
