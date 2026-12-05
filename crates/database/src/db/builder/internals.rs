@@ -2,9 +2,9 @@
 //! and order a search on an engine that isn't SQL. `laravel` doesn't export these traits.
 
 use super::expr::{ConditionKind, ExprKind, List, Operator};
-use super::{Builder, Condition, Direction, Expr, Order};
+use super::{Builder, Condition, Direction, Expr, Order, Values};
 use crate::Result;
-use crate::db::{Driver, Value};
+use crate::db::{Driver, FromRow, Value};
 
 /// A condition on one column, such as `Post::published.eq(true)`.
 #[derive(Debug, Clone)]
@@ -68,6 +68,15 @@ pub trait BuilderInternals {
     ///
     /// Fails when the connection isn't configured.
     fn driver(&self) -> Result<Driver>;
+
+    /// Update matching rows and return the first updated row as `T`, or `None` when no row
+    /// matched. Only PostgreSQL and SQLite support `UPDATE ... RETURNING`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the driver doesn't support `UPDATE ... RETURNING`, when the query fails, or when
+    /// the returned row doesn't map into `T`.
+    fn update_returning_first<T: FromRow>(&self, values: Values) -> impl Future<Output = Result<Option<T>>> + Send;
 }
 
 impl ConditionInternals for Condition {
@@ -127,6 +136,11 @@ impl<M> BuilderInternals for Builder<M> {
 
     fn driver(&self) -> Result<Driver> {
         Ok(self.on.connection()?.driver())
+    }
+
+    #[track_caller]
+    fn update_returning_first<T: FromRow>(&self, values: Values) -> impl Future<Output = Result<Option<T>>> + Send {
+        Builder::update_returning_first(self, values)
     }
 }
 

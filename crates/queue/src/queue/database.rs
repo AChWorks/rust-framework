@@ -7,13 +7,14 @@ use super::{Driver, JobId, LEASE, QueueSizes, Reservation, ReservedJob};
 use crate::clock::system_timestamp;
 use crate::config::queue::{DatabaseFailedJobs, DatabaseQueue};
 use crate::container::{Container, ContainerInternals as _};
-use crate::db::{AnyConnection, Builder, Condition, DatabaseManager, Expr, Values, col, values};
+use crate::db::{
+    AnyConnection, Builder, BuilderInternals as _, Condition, DatabaseManager, Driver as DatabaseDriver, Expr, Values,
+    col, values,
+};
 use crate::error::Result;
 
 /// How many jobs one `INSERT` adds at most, which keeps its bound values under every database's limit.
 const BULK_ROWS: usize = 500;
-
-const CANDIDATES: u64 = 5;
 
 pub(crate) struct Jobs {
     database: Arc<DatabaseManager>,
@@ -48,9 +49,10 @@ impl Driver for Jobs {
     }
 
     async fn reserve(&self, queues: &[String]) -> Result<Option<Reserved>> {
-        let table = Table(self.table()?);
+        let connection = connection(&self.database, self.connection.as_deref())?;
+        let table = Table(connection.table(self.table.as_str()));
         for queue in queues {
-            if let Some(job) = table.reserve(queue).await? {
+            if let Some(job) = table.reserve(&connection, queue).await? {
                 return Ok(Some(job));
             }
         }
@@ -133,58 +135,77 @@ impl Table {
         self.0.clone().filter(col("id").eq(id) & col("attempts").eq(attempts))
     }
 
-    async fn reserve(&self, queue: &str) -> Result<Option<Reserved>> {
-        loop {
-            let now = system_timestamp();
-            let candidates: Vec<(i64, i64)> = self
-                .0
-                .clone()
-                .select(["id", "attempts"])
-                .filter(col("queue").eq(queue) & available(now))
-                .order_by("id")
-                .limit(CANDIDATES)
-                .use_write_connection()
-                .get()
-                .await?;
-            if candidates.is_empty() {
-                return Ok(None);
-            }
-
-            for (id, attempts) in candidates {
-                if let Some(reserved) = self.claim(id, attempts, now).await? {
-                    return Ok(Some(reserved));
-                }
-            }
+    async fn reserve(&self, connection: &AnyConnection, queue: &str) -> Result<Option<Reserved>> {
+        let now = system_timestamp();
+        match connection.driver() {
+            DatabaseDriver::Postgres | DatabaseDriver::Sqlite => self.reserve_returning(queue, now).await,
+            DatabaseDriver::MySql | DatabaseDriver::MariaDb => self.reserve_locked(connection, queue, now).await,
         }
     }
 
-    async fn claim(&self, id: i64, attempts: i64, now: Timestamp) -> Result<Option<Reserved>> {
-        let claimed = self
-            .attempt(id, attempts)
-            .filter(available(now))
-            .update(values! { attempts: col("attempts") + 1, reserved_at: now })
+    async fn reserve_returning(&self, queue: &str, now: Timestamp) -> Result<Option<Reserved>> {
+        let next = self
+            .0
+            .clone()
+            .select(["id"])
+            .filter(col("queue").eq(queue) & available(now))
+            .order_by("id")
+            .limit(1)
+            .skip_locked();
+        let row: Option<(i64, String, String, i64)> = self
+            .0
+            .clone()
+            .select(["id", "queue", "payload", "attempts"])
+            .filter(col("id").eq(next))
+            .update_returning_first(values! { attempts: col("attempts") + 1, reserved_at: now })
             .await?;
-        if claimed == 0 {
-            return Ok(None);
-        }
 
-        let row = self
-            .attempt(id, attempts + 1)
-            .select(["queue", "payload"])
-            .use_write_connection()
-            .first::<(String, String)>()
-            .await?;
-        let Some((queue, payload)) = row else {
-            return Ok(None);
-        };
-
-        Ok(Some(Reserved {
+        Ok(row.map(|(id, queue, payload, attempts)| Reserved {
             table: self.clone(),
             id,
             queue,
             payload,
-            attempts: count(attempts + 1),
+            attempts: count(attempts),
         }))
+    }
+
+    async fn reserve_locked(
+        &self,
+        connection: &AnyConnection,
+        queue: &str,
+        now: Timestamp,
+    ) -> Result<Option<Reserved>> {
+        connection
+            .transaction(async |_| {
+                let row: Option<(i64, String, String, i64)> = self
+                    .0
+                    .clone()
+                    .select(["id", "queue", "payload", "attempts"])
+                    .filter(col("queue").eq(queue) & available(now))
+                    .order_by("id")
+                    .skip_locked()
+                    .first()
+                    .await?;
+                let Some((id, queue, payload, attempts)) = row else {
+                    return Ok(None);
+                };
+
+                let next_attempts = attempts + 1;
+                self.0
+                    .clone()
+                    .filter(col("id").eq(id))
+                    .update(values! { attempts: next_attempts, reserved_at: now })
+                    .await?;
+
+                Ok(Some(Reserved {
+                    table: self.clone(),
+                    id,
+                    queue,
+                    payload,
+                    attempts: count(next_attempts),
+                }))
+            })
+            .await
     }
 }
 

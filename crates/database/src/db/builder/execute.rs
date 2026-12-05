@@ -903,6 +903,7 @@ impl Builder {
                 let update = Statement::Update {
                     query: &matching,
                     values: &values,
+                    returning: false,
                 };
                 execution.query(update).update().await?;
             }
@@ -959,8 +960,25 @@ impl<M> Builder<M> {
         let query = self.prepare(Statement::Update {
             query: &self.select,
             values: &values,
+            returning: false,
         });
         async move { query.update().await }
+    }
+
+    /// Update matching rows with `values` and return the first updated row as `T`, or `None` when
+    /// no row matched. Only PostgreSQL and SQLite support `UPDATE ... RETURNING`.
+    #[track_caller]
+    pub(super) fn update_returning_first<T: FromRow>(
+        &self,
+        mut values: Values,
+    ) -> impl Future<Output = Result<Option<T>>> + use<M, T> {
+        self.timestamps.updating(&mut values);
+        let query = self.prepare(Statement::Update {
+            query: &self.select,
+            values: &values,
+            returning: true,
+        });
+        async move { query.update_returning_as::<T>().await }
     }
 
     /// Delete matching rows and return how many were deleted.

@@ -57,6 +57,7 @@ pub(crate) enum Statement<'a> {
     Update {
         query: &'a Select,
         values: &'a Values,
+        returning: bool,
     },
     Delete(&'a Select),
     /// On SQLite this deletes the rows. Resetting the table's sequence is a separate statement.
@@ -104,7 +105,11 @@ pub(crate) fn compile(driver: Driver, statement: Statement<'_>) -> Result<Sql> {
             returning,
         } => compiler.insert(table, rows, conflict, returning)?,
         Statement::InsertSelect { table, columns, source } => compiler.insert_select(table, columns, source)?,
-        Statement::Update { query, values } => compiler.update(query, values)?,
+        Statement::Update {
+            query,
+            values,
+            returning,
+        } => compiler.update(query, values, returning)?,
         Statement::Delete(query) => compiler.delete(query)?,
         Statement::Truncate(table) => compiler.truncate(table)?,
     }
@@ -1339,25 +1344,29 @@ impl Compiler<'_> {
                 self.identifier(column);
             }
             Returning::Row(columns) if self.driver.returns_inserted_rows() => {
-                self.sql.push_str(" returning ");
-                // By name when it can, so the statement returns the same columns after a migration
-                // adds one, which a prepared statement on PostgreSQL requires.
-                match returned_names(columns) {
-                    Some(names) => {
-                        for (index, name) in names.into_iter().enumerate() {
-                            if index > 0 {
-                                self.sql.push_str(", ");
-                            }
-                            self.identifier(name);
-                        }
-                    }
-                    None => self.sql.push('*'),
-                }
+                self.returning_columns(columns);
             }
             Returning::Row(_) => return Err(crate::error::fail("MySQL can't return an inserted row")),
         }
 
         Ok(())
+    }
+
+    fn returning_columns(&mut self, columns: &[Selection]) {
+        self.sql.push_str(" returning ");
+        // By name when it can, so the statement returns the same columns after a migration
+        // adds one, which a prepared statement on PostgreSQL requires.
+        match returned_names(columns) {
+            Some(names) => {
+                for (index, name) in names.into_iter().enumerate() {
+                    if index > 0 {
+                        self.sql.push_str(", ");
+                    }
+                    self.identifier(name);
+                }
+            }
+            None => self.sql.push('*'),
+        }
     }
 
     fn insert_select(&mut self, table: &Source, columns: &[Expr], source: &Select) -> Result<()> {
@@ -1383,7 +1392,7 @@ impl Compiler<'_> {
         self.select(source)
     }
 
-    fn update(&mut self, query: &Select, values: &Values) -> Result<()> {
+    fn update(&mut self, query: &Select, values: &Values, returning: bool) -> Result<()> {
         single_table("update", query)?;
         if values.0.is_empty() {
             return Err(crate::error::fail("`update` needs at least one column"));
@@ -1392,7 +1401,18 @@ impl Compiler<'_> {
         self.table("update", &query.from, true)?;
         self.sql.push_str(" set ");
         self.assignments(values)?;
-        self.filter(" where ", &query.filter)
+        self.filter(" where ", &query.filter)?;
+        if returning {
+            if !matches!(self.driver, Driver::Postgres | Driver::Sqlite) {
+                return Err(crate::error::fail(format!(
+                    "{} can't return an updated row",
+                    self.driver
+                )));
+            }
+            self.returning_columns(&query.columns);
+        }
+
+        Ok(())
     }
 
     fn delete(&mut self, query: &Select) -> Result<()> {
