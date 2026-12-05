@@ -1,6 +1,8 @@
 //! Model writes and relation loading on each database. Eager loading builds window functions,
 //! joins, grouped counts, and correlated subqueries, whose SQL differs by database.
 
+use std::sync::{Arc, Mutex};
+
 use crate::support::on_each_database;
 use laravel::config::database::ConnectionConfig;
 use laravel::db::{self, Json, col};
@@ -685,6 +687,25 @@ async fn query_updates_and_doesnt_have_where(app: Application) -> laravel::Resul
     .await
 }
 
+/// The SQL of every query that runs while `run` does.
+async fn statements<T>(run: impl AsyncFnOnce() -> laravel::Result<T>) -> laravel::Result<(T, Vec<String>)> {
+    let statements = Arc::new(Mutex::new(Vec::new()));
+    let listening = Arc::new(Mutex::new(true));
+    db::listen({
+        let statements = Arc::clone(&statements);
+        let listening = Arc::clone(&listening);
+        move |query| {
+            if *listening.lock().unwrap() {
+                statements.lock().unwrap().push(query.sql.clone());
+            }
+        }
+    });
+    let result = run().await?;
+    *listening.lock().unwrap() = false;
+    let statements = std::mem::take(&mut *statements.lock().unwrap());
+    Ok((result, statements))
+}
+
 /// Aggregates group by each database's key type, and read sums and averages that PostgreSQL and
 /// MySQL return as decimals, and timestamps.
 async fn aggregates_and_count_filters(app: Application) -> laravel::Result<()> {
@@ -711,51 +732,129 @@ async fn aggregates_and_count_filters(app: Application) -> laravel::Result<()> {
         create!(members[0].charges() { amount: amount("7.25") }).await?;
         create!(members[3].charges() { amount: amount("1.00") }).await?;
 
-        let teams = Team::query()
-            .with_sum(Team::members, Member::points)
-            .with_avg(Team::members, Member::points)
-            .with_min(Team::members, Member::name)
-            .with_max(Team::members, Member::created_at)
-            .order_by(Team::name)
-            .get()
-            .await?;
+        let (teams, sql) = statements(async || {
+            Team::query()
+                .with_exists(Team::members)
+                .with_sum(Team::members, Member::points)
+                .with_avg(Team::members, Member::points)
+                .with_min(Team::members, Member::name)
+                .with_max(Team::members, Member::created_at)
+                .with_max(
+                    Team::members.query(|members| members.filter(Member::points.lt(5))),
+                    Member::points,
+                )
+                .order_by(Team::name)
+                .get()
+                .await
+        })
+        .await?;
         let values: Vec<_> = teams
             .iter()
             .map(|team| {
                 (
                     team.name.as_str(),
+                    team.members.exists(),
                     team.members.sum(Member::points),
                     team.members.avg(Member::points),
                     team.members.min(Member::name),
                     team.members.max(Member::created_at).is_some(),
+                    team.members.max(Member::points),
                 )
             })
             .collect();
         assert_eq!(
             values,
             [
-                ("Blue", 0, Some(0.0), Some("Dee".to_owned()), true),
-                ("Green", 0, None, None, false),
-                ("Red", 12, Some(4.0), Some("Ann".to_owned()), true),
+                ("Blue", true, 0, Some(0.0), Some("Dee".to_owned()), true, Some(0)),
+                ("Green", false, 0, None, None, false, None),
+                ("Red", true, 12, Some(4.0), Some("Ann".to_owned()), true, Some(4)),
             ]
         );
         let latest = members[..3].iter().map(|member| member.created_at).max();
         assert_eq!(teams[2].members.max(Member::created_at), latest);
+        assert_eq!(sql.len(), 3, "exists/min/max inline into the main select: {sql:#?}");
+        assert!(
+            sql[0].contains("exists ("),
+            "with_exists inlines a correlated exists subquery: {sql:#?}"
+        );
+        let driver = db::default_connection()?.driver();
+        if matches!(driver, db::Driver::MySql | db::Driver::MariaDb) {
+            assert_eq!(
+                sql[0].matches("order by").count(),
+                4,
+                "MySQL with_min/with_max inline ordered limit 1 subqueries alongside the main order by: {sql:#?}"
+            );
+            assert_eq!(
+                sql[0].matches("limit 1").count(),
+                3,
+                "MySQL with_min/with_max inline limit 1 subqueries for index lookup: {sql:#?}"
+            );
+        }
 
         let mut members = members;
+        members.load_exists(Member::team).await?;
+        assert!(
+            members.iter().all(|member| member.team.exists()),
+            "belongs_to exists decodes as bool on every database"
+        );
         members.load_sum(Member::charges, Charge::amount).await?;
         members.load_avg(Member::charges, Charge::amount).await?;
-        let charges: Vec<(Decimal, Option<f64>)> = members
+        members.load_max(Member::charges, Charge::amount).await?;
+        let charges: Vec<(Decimal, Option<f64>, Option<Decimal>)> = members
             .iter()
-            .map(|member| (member.charges.sum(Charge::amount), member.charges.avg(Charge::amount)))
+            .map(|member| {
+                (
+                    member.charges.sum(Charge::amount),
+                    member.charges.avg(Charge::amount),
+                    member.charges.max(Charge::amount),
+                )
+            })
             .collect();
         assert_eq!(
             charges,
             [
-                (amount("19.75"), Some(9.875)),
-                (amount("0"), None),
-                (amount("0"), None),
-                (amount("1.00"), Some(1.0)),
+                (amount("19.75"), Some(9.875), Some(amount("12.50"))),
+                (amount("0"), None, None),
+                (amount("0"), None, None),
+                (amount("1.00"), Some(1.0), Some(amount("1.00"))),
+            ]
+        );
+
+        let root = create!(Node { name: "root" }).await?;
+        create!(Node {
+            name: "alpha",
+            parent_id: Some(root.id),
+        })
+        .await?;
+        create!(Node {
+            name: "zeta",
+            parent_id: Some(root.id),
+        })
+        .await?;
+        let nodes = Node::query()
+            .with_exists(Node::children)
+            .with_max(Node::children, Node::name)
+            .with_min(Node::children, Node::name)
+            .order_by(Node::id)
+            .get()
+            .await?;
+        let node_aggs: Vec<_> = nodes
+            .iter()
+            .map(|node| {
+                (
+                    node.name.as_str(),
+                    node.children.exists(),
+                    node.children.max(Node::name),
+                    node.children.min(Node::name),
+                )
+            })
+            .collect();
+        assert_eq!(
+            node_aggs,
+            [
+                ("root", true, Some("zeta".to_owned()), Some("alpha".to_owned())),
+                ("alpha", false, None, None),
+                ("zeta", false, None, None),
             ]
         );
 

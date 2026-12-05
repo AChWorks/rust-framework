@@ -11,9 +11,27 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 
-use super::{Expr, IntoExpr};
+use super::{Builder, Expr, IntoExpr, Selection};
 use crate::Result;
-use crate::db::Values;
+use crate::db::{AnyRow, Values};
+
+/// Decoder that reads an inlined aggregate column from a row and stores it on a model.
+pub(crate) type InlinePut<M> = Box<dyn Fn(&mut M, &AnyRow) -> Result<()> + Send + Sync>;
+
+/// A column folded into a model query's `SELECT` list, with the decoder that stores its value on
+/// each hydrated model.
+pub struct InlineColumn<M> {
+    pub(crate) selection: Selection,
+    pub(crate) put: InlinePut<M>,
+}
+
+impl<M> fmt::Debug for InlineColumn<M> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InlineColumn")
+            .field("selection", &self.selection)
+            .finish_non_exhaustive()
+    }
+}
 
 /// Puts what one `with` or `with_count` asked for into the models a query returned.
 pub(crate) trait Loader<M>: Send + Sync {
@@ -28,6 +46,17 @@ pub(crate) trait Loader<M>: Send + Sync {
 
     /// One loader that does what this loader and `later` do, when both load the same relation.
     fn merge(&self, later: &dyn Loader<M>) -> Option<Arc<dyn Loader<M>>>;
+
+    /// Returns a `SELECT` expression and decoder to compute this loader inline on `query`, or
+    /// `None` when it must run as a separate query after the models are fetched.
+    fn inline(
+        &self,
+        _query: &Builder<M>,
+        _alias: String,
+        _location: &'static Location<'static>,
+    ) -> Result<Option<InlineColumn<M>>> {
+        Ok(None)
+    }
 
     fn as_any(&self) -> &dyn Any;
 }

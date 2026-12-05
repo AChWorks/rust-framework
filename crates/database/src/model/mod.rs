@@ -29,7 +29,7 @@ use std::hash::Hash;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-pub(crate) use crate::db::{Creates, Entries, Loader, Timestamps};
+pub(crate) use crate::db::{Creates, Entries, InlineColumn, Loader, Timestamps};
 use crate::db::{Decode, FromRow, IntoExpr, Value};
 use crate::time::Timestamp;
 

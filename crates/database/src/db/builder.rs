@@ -23,7 +23,7 @@ pub use self::expr::{
     expr, random, search, vector,
 };
 pub use self::internals::{BuilderInternals, ColumnTest, ConditionInternals, ExprInternals, OrderInternals, Test};
-pub(crate) use self::model::{Creates, Entries, Loader, Timestamps};
+pub(crate) use self::model::{Creates, Entries, InlineColumn, Loader, Timestamps};
 
 pub(crate) use self::expr::{ColumnName, ExprKind, Requalify, SourceKind, row_number};
 
@@ -364,21 +364,6 @@ impl<M> Builder<M> {
         Builder {
             on: self.on.clone(),
             select: self.select.clone(),
-            use_write_connection: self.use_write_connection,
-            called_at: self.called_at,
-            eager: Vec::new(),
-            creates: Creates::default(),
-            timestamps: Timestamps::default(),
-            model_table: None,
-            model: PhantomData,
-        }
-    }
-
-    /// [`Self::retyped`], taking this query instead of copying it.
-    pub(crate) fn into_retyped<N>(self) -> Builder<N> {
-        Builder {
-            on: self.on,
-            select: self.select,
             use_write_connection: self.use_write_connection,
             called_at: self.called_at,
             eager: Vec::new(),

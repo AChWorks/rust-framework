@@ -629,16 +629,21 @@ async fn aggregates_and_count_filters_reach_rows_through_the_intermediate_table(
             .await?;
         assert_eq!(grandparents, ["root"]);
 
-        let environments = Environment::query()
-            .with_max(Environment::latest_deployment, Deployment::size)
-            .with_count(Environment::deployments)
-            .order_by(Environment::id)
-            .get()
-            .await?;
-        let latest: Vec<(Option<i64>, u64)> = environments
+        let (environments, queries) = statements(async || {
+            Environment::query()
+                .with_exists(Environment::latest_deployment)
+                .with_max(Environment::latest_deployment, Deployment::size)
+                .with_count(Environment::deployments)
+                .order_by(Environment::id)
+                .get()
+                .await
+        })
+        .await?;
+        let latest: Vec<(bool, Option<i64>, u64)> = environments
             .iter()
             .map(|environment| {
                 (
+                    environment.latest_deployment.exists(),
                     environment.latest_deployment.max(Deployment::size),
                     environment.deployments.count(),
                 )
@@ -646,8 +651,45 @@ async fn aggregates_and_count_filters_reach_rows_through_the_intermediate_table(
             .collect();
         assert_eq!(
             latest,
-            [(Some(30), 2), (Some(5), 2), (Some(30), 2), (None, 0)],
+            [
+                (true, Some(30), 2),
+                (true, Some(5), 2),
+                (true, Some(30), 2),
+                (false, None, 0),
+            ],
             "an aggregate of one of many reads only the picked row"
+        );
+        assert!(
+            queries[1].contains("group by ") && queries[2].contains("group by "),
+            "of_many aggregates stay grouped so the picked set runs once: {queries:#?}"
+        );
+
+        let (projects, queries) = statements(async || {
+            Project::query()
+                .with_exists(Project::deployments)
+                .with_max(Project::deployments, Deployment::size)
+                .order_by(Project::id)
+                .get()
+                .await
+        })
+        .await?;
+        let through: Vec<(bool, Option<i64>)> = projects
+            .iter()
+            .map(|project| (project.deployments.exists(), project.deployments.max(Deployment::size)))
+            .collect();
+        assert_eq!(through, [(true, Some(30)), (true, Some(30)), (false, None)]);
+        assert_eq!(
+            queries.len(),
+            2,
+            "through exists inlines into the main select while max stays grouped: {queries:#?}"
+        );
+        assert!(
+            queries[0].contains("exists (") && !queries[0].contains("group by"),
+            "through exists correlates in the main select so it stops at the first match: {queries:#?}"
+        );
+        assert!(
+            queries[1].contains("group by "),
+            "through max stays grouped instead of repeating the join per parent: {queries:#?}"
         );
 
         let mut projects = Project::query().order_by(Project::id).get().await?;
