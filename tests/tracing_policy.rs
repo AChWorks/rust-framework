@@ -40,9 +40,11 @@ const QUERY_VALUE: &str = "PlantedQueryValue";
 const CACHED: &str = "PlantedCachedValue";
 const SLACK_VALUE: &str = "PlantedSlackValue";
 const CONTEXT_VALUE: &str = "PlantedContextValue";
+const WEBHOOK_SECRET: &str = "PlantedWebhookSecret";
+const RESPONSE_SECRET: &str = "PlantedResponseSecret";
 const SLACK_SECRET: &str = "slack-signing-secret";
 
-const MARKERS: [&str; 13] = [
+const MARKERS: [&str; 15] = [
     ADDRESS,
     PHONE,
     SUBJECT,
@@ -56,6 +58,8 @@ const MARKERS: [&str; 13] = [
     CACHED,
     SLACK_VALUE,
     CONTEXT_VALUE,
+    WEBHOOK_SECRET,
+    RESPONSE_SECRET,
 ];
 
 /// The fields a framework log line may export, shared with Laravel for Go.
@@ -113,8 +117,27 @@ struct Refund {
 
 #[laravel::slack::action(name = "tests.policy.refund")]
 impl Refund {
-    async fn handle(self, _interaction: &laravel::slack::Interaction) -> laravel::Result<()> {
+    async fn handle(self, interaction: &laravel::slack::Interaction) -> laravel::Result<()> {
+        let _ = interaction.reply("Refunded").await;
+
         Ok(())
+    }
+}
+
+struct PolicySlackTeam(String);
+
+impl laravel::notification::ReceivesSlack for PolicySlackTeam {
+    fn slack_route(&self) -> Option<laravel::slack::Route> {
+        Some(laravel::slack::Route::webhook(&self.0))
+    }
+}
+
+struct PolicySlackNotice;
+
+#[laravel::notification]
+impl PolicySlackNotice {
+    fn slack(&self, _: &PolicySlackTeam) -> laravel::slack::Message {
+        laravel::slack::Message::new("Hi")
     }
 }
 
@@ -129,21 +152,24 @@ impl serde::Serialize for Unserializable {
     }
 }
 
-/// A Slack `block_actions` request for a Refund button whose value no longer decodes, signed with
-/// `SLACK_SECRET`: its body, timestamp, and signature.
-fn stale_slack_click() -> (String, String, String) {
+/// A signed Slack `block_actions` request for `tests.policy.refund`: its body, timestamp, and
+/// signature.
+fn signed_slack_click(value: &serde_json::Value, response_url: Option<&str>) -> (String, String, String) {
     use hmac::{Hmac, KeyInit, Mac};
 
-    let payload = json!({
+    let mut payload = json!({
         "type": "block_actions",
         "user": { "id": "U777", "team_id": "T1" },
         "container": { "type": "message", "channel_id": "C0123", "message_ts": "1.2" },
         "actions": [{
             "type": "button",
             "action_id": "tests.policy.refund#1",
-            "value": json!({ "invoice": SLACK_VALUE }).to_string(),
+            "value": value.to_string(),
         }],
     });
+    if let Some(url) = response_url {
+        payload["response_url"] = json!(url);
+    }
     let body = serde_urlencoded::to_string([("payload", payload.to_string())]).unwrap();
     let timestamp = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs().to_string();
     let mut mac = <Hmac<sha2::Sha256> as KeyInit>::new_from_slice(SLACK_SECRET.as_bytes()).unwrap();
@@ -154,6 +180,10 @@ fn stale_slack_click() -> (String, String, String) {
         timestamp,
         format!("v0={}", hex::encode(mac.finalize().into_bytes())),
     )
+}
+
+fn stale_slack_click() -> (String, String, String) {
+    signed_slack_click(&json!({ "invoice": SLACK_VALUE }), None)
 }
 
 #[derive(Queueable)]
@@ -203,13 +233,24 @@ async fn plant() -> laravel::Result<&'static str> {
         )
         .with("failing.test/*", client::response().status(500).body(RESPONSE_BODY))
         .with("flaky.test/*", client::sequence().push(503).push(200))
-        .with("search.test/*", client::response().status(200));
+        .with("search.test/*", client::response().status(200))
+        .with("discord.com/*", client::response().status(204))
+        .with(
+            "hooks.slack.com/services/*",
+            client::sequence().push("ok").push(client::failed_connection()),
+        );
 
     let message = || laravel::mail::Message::new().subject(SUBJECT).text(BODY);
     laravel::mail::to(ADDRESS).send(message()).await?;
     let _ = laravel::mail::mailer("resend").to(ADDRESS).send(message()).await;
     laravel::sms::to(PHONE).send(BODY).await?;
     let _ = laravel::sms::to(PHONE).sender("telnyx").send(BODY).await;
+    let _ = client::post(format!("https://discord.com/api/webhooks/1/{WEBHOOK_SECRET}"))
+        .redact_url()
+        .await;
+    let webhook = PolicySlackTeam(format!("https://hooks.slack.com/services/T0/B0/{WEBHOOK_SECRET}"));
+    laravel::notification::to(&webhook).send(PolicySlackNotice).await?;
+    let _ = laravel::notification::to(&webhook).send(PolicySlackNotice).await;
 
     let connection = sqlite()?;
     db::query!(
@@ -353,6 +394,10 @@ async fn exported_spans_hold_no_planted_values_and_match_their_conventions() {
     let app = Application::configure()
         .replace_env(Env::from_iter([("LOG_LEVEL", "debug"), ("CACHE_STORE", "memory")]))
         .with_config(|config, _| {
+            config.app.key = Some(laravel::crypt::Encrypter::generate_key(
+                laravel::crypt::Cipher::Aes256Cbc,
+            ));
+            config.queue.default = "sync".into();
             config.mail.add_mailer("resend", Resend::new("re_test"));
             config
                 .sms
@@ -395,6 +440,19 @@ async fn exported_spans_hold_no_planted_values_and_match_their_conventions() {
         .body(body)
         .await
         .assert_ok();
+    app.scope(async || {
+        let _http = client::fake().with("hooks.slack.com/actions/*", "ok");
+        let response_url = format!("https://hooks.slack.com/actions/T1/1/{RESPONSE_SECRET}");
+        let (body, timestamp, signature) = signed_slack_click(&json!({ "invoice": 42 }), Some(&response_url));
+        app.post("/slack/interactions")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("x-slack-request-timestamp", &timestamp)
+            .header("x-slack-signature", &signature)
+            .body(body)
+            .await
+            .assert_ok();
+    })
+    .await;
     drop(logs);
     let spans = exported.0.lock().unwrap().clone();
 
@@ -499,6 +557,17 @@ async fn exported_spans_hold_no_planted_values_and_match_their_conventions() {
         Row::new("GET", SpanKind::Client)
             .with("server.address", "search.test")
             .has("url.full", "https://search.test/?q=REDACTED&page=REDACTED"),
+        Row::new("POST", SpanKind::Client)
+            .with("server.address", "discord.com")
+            .has("url", "https://discord.com")
+            .has("url.full", "https://discord.com")
+            .has("http.response.status_code", 204),
+        Row::new("POST", SpanKind::Client)
+            .with("server.address", "hooks.slack.com")
+            .without("http.response.status_code")
+            .has("url", "https://hooks.slack.com")
+            .has("url.full", "https://hooks.slack.com")
+            .fails("_OTHER", "_OTHER"),
         Row::new("GET", SpanKind::Client)
             .with("http.response.status_code", 503)
             .has("server.address", "flaky.test")
@@ -593,6 +662,28 @@ async fn exported_spans_hold_no_planted_values_and_match_their_conventions() {
         leaks.join("\n"),
         mismatches.join("\n")
     );
+
+    let slack_ok: Vec<_> = spans
+        .iter()
+        .filter(|span| {
+            span.name == "POST"
+                && span.span_kind == SpanKind::Client
+                && attribute(span, "server.address") == Some(&Value::from("hooks.slack.com"))
+                && attribute(span, "http.response.status_code") == Some(&Value::from(200))
+        })
+        .collect();
+    assert_eq!(
+        slack_ok.len(),
+        2,
+        "expected 2 successful Slack POST spans (webhook and interaction reply)"
+    );
+    for span in slack_ok {
+        assert_eq!(attribute(span, "url"), Some(&Value::from("https://hooks.slack.com")));
+        assert_eq!(
+            attribute(span, "url.full"),
+            Some(&Value::from("https://hooks.slack.com"))
+        );
+    }
 
     assert!(
         spans

@@ -6,7 +6,7 @@ use http::StatusCode;
 use tracing::Instrument as _;
 
 use super::body::Outgoing;
-use super::error::{full_url, redact};
+use super::error::{display_url, span_url};
 use super::fake::{Answer, Fakes, Recording};
 use super::retry::{Retry, RetryWhen, retry_after};
 use super::service::ConfigureTransport;
@@ -23,6 +23,7 @@ pub(super) struct Prepared {
     pub(super) total_timeout: Duration,
     pub(super) streaming: bool,
     pub(super) ensure_successful: bool,
+    pub(super) redact_url: bool,
     pub(super) retry: Option<Retry>,
     pub(super) retry_when: Option<RetryWhen>,
     pub(super) configure_transport: Vec<ConfigureTransport>,
@@ -114,7 +115,7 @@ impl Prepared {
             target: "laravel::http::client",
             "http_client",
             method = %method,
-            url = %redact(url),
+            url = %display_url(url, self.redact_url),
             status = tracing::field::Empty,
             otel.name = otel_method.name,
             otel.kind = "client",
@@ -123,7 +124,7 @@ impl Prepared {
             http.request.method_original = otel_method.original,
             http.response.status_code = tracing::field::Empty,
             http.request.resend_count = (attempt > 1).then(|| i64::from(attempt - 1)),
-            url.full = %full_url(url),
+            url.full = %span_url(url, self.redact_url),
             server.address = url.host_str(),
             server.port = url.port_or_known_default().map(i64::from),
         );
@@ -179,7 +180,7 @@ impl Prepared {
                     Ok(sent) => sent,
                     Err(error) => return (Err(error), true),
                 };
-                let (outcome, faked) = match recording.answer(&sent) {
+                let (outcome, faked) = match recording.answer(&sent, self.redact_url) {
                     Answer::Faked(outcome) => (outcome.map(StreamedResponse::from), true),
                     Answer::Allowed => (self.dispatch(client, head, limit).await, false),
                     Answer::Stray(error) => return (Err(error), true),
@@ -194,7 +195,12 @@ impl Prepared {
         if let Some((recording, sent)) = sent {
             recording.record(&sent, outcome.as_ref().ok().map(StreamedResponse::so_far));
         }
-        log(head, outcome.as_ref().map(|response| response.status), started);
+        log(
+            head,
+            self.redact_url,
+            outcome.as_ref().map(|response| response.status),
+            started,
+        );
 
         if let Ok(response) = &outcome
             && !client.after_response.is_empty()
@@ -226,7 +232,7 @@ impl Prepared {
         let builder = self.body.apply(head, builder).await?;
 
         // A stream's body is handed over unread, and its timeout limits each wait for more...
-        within(limit, url, async {
+        within(limit, url, self.redact_url, async {
             let response = builder.send().await?;
             let (status, headers, url) = (response.status(), response.headers().clone(), response.url().clone());
             let body = if self.streaming {
@@ -239,6 +245,7 @@ impl Prepared {
                 status,
                 headers,
                 url,
+                redact_url: self.redact_url,
                 body,
             })
         })
@@ -260,7 +267,7 @@ async fn diagnostic(mut response: StreamedResponse) -> StreamedResponse {
         Body::Network(mut network, idle, _span) => {
             let mut body = BytesMut::new();
             // A diagnostic body mustn't hide a known status, or grow without a bound...
-            let _ = within(idle, &response.url, async {
+            let _ = within(idle, &response.url, response.redact_url, async {
                 while body.len() < ERROR_BODY_LIMIT {
                     let Some(chunk) = network.chunk().await? else {
                         break;
@@ -278,10 +285,10 @@ async fn diagnostic(mut response: StreamedResponse) -> StreamedResponse {
     response
 }
 
-fn log(request: &Request, outcome: Result<StatusCode, &Error>, started: Instant) {
+fn log(request: &Request, redact_url: bool, outcome: Result<StatusCode, &Error>, started: Instant) {
     let elapsed = started.elapsed();
     let duration_ms = crate::foundation::telemetry::duration_ms(elapsed);
-    let (method, url) = (&request.method, redact(&request.url));
+    let (method, url) = (&request.method, display_url(&request.url, redact_url));
 
     match outcome {
         Ok(status) => {

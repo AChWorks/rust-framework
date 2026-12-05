@@ -304,6 +304,7 @@ impl Client {
             total_timeout: pending.total_timeout,
             streaming,
             ensure_successful: pending.ensure_successful,
+            redact_url: pending.redact_url,
             retry: pending.retry,
             retry_when: pending.retry_when,
             configure_transport: pending.configure_transport,

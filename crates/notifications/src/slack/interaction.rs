@@ -148,6 +148,7 @@ impl Interaction {
         // The URL is a secret, so neither error holds the HTTP client's error, which names it...
         let response = CLIENT
             .post(url)
+            .redact_url()
             .json(body)
             .timeout(crate::config().slack.timeout)
             .send()

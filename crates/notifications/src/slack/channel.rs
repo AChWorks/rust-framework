@@ -149,6 +149,7 @@ async fn post_message(channel: String, token: Option<String>, message: &Message)
 async fn post_webhook(url: &str, message: &Message) -> Result<()> {
     let response = CLIENT
         .post(url)
+        .redact_url()
         .json(message.to_json())
         .timeout(crate::config().slack.timeout)
         .send()

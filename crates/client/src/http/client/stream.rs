@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use tracing::Instrument;
 use url::Url;
 
-use super::error::redact;
+use super::error::display_url;
 use super::{ConnectionError, Error, Response};
 
 /// A response whose body you read as it arrives, from
@@ -43,6 +43,7 @@ pub struct StreamedResponse {
     pub(super) status: StatusCode,
     pub(super) headers: HeaderMap,
     pub(super) url: Url,
+    pub(super) redact_url: bool,
     pub(super) body: Body,
 }
 
@@ -116,8 +117,12 @@ impl StreamedResponse {
             Body::Read(body) => stream::iter(lines(&body).into_iter().map(Ok)).boxed(),
             Body::Network(response, idle, span) => stream::try_unfold((response, span), move |(mut response, span)| {
                 let url = self.url.clone();
+                let redact_url = self.redact_url;
                 async move {
-                    match within(idle, &url, response.chunk()).instrument(span.clone()).await {
+                    match within(idle, &url, redact_url, response.chunk())
+                        .instrument(span.clone())
+                        .await
+                    {
                         Ok(Some(chunk)) => Ok(Some((chunk, (response, span)))),
                         Ok(None) => Ok(None),
                         Err(error) => {
@@ -188,7 +193,10 @@ impl StreamedResponse {
             Body::Network(mut response, idle, span) => {
                 let mut body = BytesMut::new();
                 loop {
-                    match within(idle, &self.url, response.chunk()).instrument(span.clone()).await {
+                    match within(idle, &self.url, self.redact_url, response.chunk())
+                        .instrument(span.clone())
+                        .await
+                    {
                         Ok(Some(chunk)) => body.extend_from_slice(&chunk),
                         Ok(None) => break,
                         Err(error) => {
@@ -201,7 +209,13 @@ impl StreamedResponse {
             }
         };
 
-        Ok(Response::new(self.status, self.headers, body, self.url))
+        Ok(Response::new(
+            self.status,
+            self.headers,
+            body,
+            self.url,
+            self.redact_url,
+        ))
     }
 
     /// The response as far as it's been read: without its body while that's still on the network.
@@ -211,7 +225,13 @@ impl StreamedResponse {
             Body::Network(..) => Bytes::new(),
         };
 
-        Response::new(self.status, self.headers.clone(), body, self.url.clone())
+        Response::new(
+            self.status,
+            self.headers.clone(),
+            body,
+            self.url.clone(),
+            self.redact_url,
+        )
     }
 }
 
@@ -221,6 +241,7 @@ impl From<Response> for StreamedResponse {
             status: response.status,
             headers: response.headers,
             url: response.url,
+            redact_url: response.redact_url,
             body: Body::Read(response.body),
         }
     }
@@ -230,7 +251,7 @@ impl fmt::Debug for StreamedResponse {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StreamedResponse")
             .field("status", &self.status)
-            .field("url", &redact(&self.url))
+            .field("url", &display_url(&self.url, self.redact_url))
             .field("headers", &self.headers)
             .finish_non_exhaustive()
     }
@@ -239,6 +260,7 @@ impl fmt::Debug for StreamedResponse {
 pub(super) async fn within<T>(
     limit: Duration,
     url: &Url,
+    redact_url: bool,
     operation: impl Future<Output = reqwest::Result<T>>,
 ) -> Result<T, Error> {
     let outcome = if limit.is_zero() {
@@ -246,10 +268,10 @@ pub(super) async fn within<T>(
     } else {
         tokio::time::timeout(limit, operation)
             .await
-            .map_err(|_| Error::Connection(ConnectionError::timed_out(url)))?
+            .map_err(|_| Error::Connection(ConnectionError::timed_out(url, redact_url)))?
     };
 
-    outcome.map_err(|error| Error::Connection(ConnectionError::new(url, error)))
+    outcome.map_err(|error| Error::Connection(ConnectionError::new(url, redact_url, error)))
 }
 
 fn lines(body: &Bytes) -> Vec<Bytes> {

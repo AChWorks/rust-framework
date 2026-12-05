@@ -16,7 +16,7 @@ use serde_json::Value;
 use url::Url;
 
 use super::body::{FilePart, Payload, encode};
-use super::error::redact;
+use super::error::redact_raw;
 use super::retry::{Backoff, Retry, RetryWhen};
 use super::service::{ConfigureTransport, open};
 use super::template;
@@ -53,6 +53,7 @@ pub struct PendingRequest {
     pub(super) retry: Option<Retry>,
     pub(super) retry_when: Option<RetryWhen>,
     pub(super) ensure_successful: bool,
+    pub(super) redact_url: bool,
     pub(super) invalid: Option<InvalidRequest>,
 }
 
@@ -75,6 +76,7 @@ impl PendingRequest {
             retry: None,
             retry_when: None,
             ensure_successful: false,
+            redact_url: false,
             invalid: None,
         }
     }
@@ -115,8 +117,12 @@ impl PendingRequest {
         };
         let expanded = template::expand(&joined, self.url_parameters.as_deref())
             .map_err(|message| Error::Invalid(InvalidRequest::new(message)))?;
-        let invalid =
-            |problem: &str| InvalidRequest::new(format!("the HTTP request's URL `{}` {problem}", redact(&expanded)));
+        let invalid = |problem: &str| {
+            InvalidRequest::new(format!(
+                "the HTTP request's URL `{}` {problem}",
+                redact_raw(&expanded, self.redact_url)
+            ))
+        };
         let mut url = match Url::parse(&expanded) {
             Ok(url) if matches!(url.scheme(), "http" | "https") => Ok(url),
             Err(url::ParseError::RelativeUrlWithoutBase) if self.base_url.is_none() => {
@@ -580,6 +586,25 @@ impl PendingRequest {
         self
     }
 
+    /// Omit the URL's path, query string, and fragment from traces, debug logs, debug output,
+    /// and error messages, keeping only its scheme and host (such as `https://hooks.slack.com`).
+    ///
+    /// Use this for URLs whose path carries a secret, such as Slack or Discord incoming webhooks.
+    ///
+    /// ```no_run
+    /// # async fn example(webhook_url: &str) -> laravel::Result<()> {
+    /// laravel::http::client::post(webhook_url)
+    ///     .redact_url()
+    ///     .json(serde_json::json!({ "content": "Deployed" }))
+    ///     .ensure_successful()
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn redact_url(mut self) -> Self {
+        self.redact_url = true;
+        self
+    }
+
     /// Send the request and return its response.
     ///
     /// The request uses the [`Client`] that started it, or the application's client when a module
@@ -708,8 +733,11 @@ impl fmt::Debug for PendingRequest {
 
         f.debug_struct("PendingRequest")
             .field("method", &self.method)
-            .field("base_url", &self.base_url.as_ref().map(redact))
-            .field("url", &self.url.as_ref().map(redact))
+            .field(
+                "base_url",
+                &self.base_url.as_deref().map(|url| redact_raw(url, self.redact_url)),
+            )
+            .field("url", &self.url.as_deref().map(|url| redact_raw(url, self.redact_url)))
             .field("query", &query)
             .field("url_parameters", &url_parameters)
             .field("headers", &self.headers)
@@ -719,6 +747,7 @@ impl fmt::Debug for PendingRequest {
             .field("total_timeout", &self.total_timeout)
             .field("retry", &self.retry)
             .field("ensure_successful", &self.ensure_successful)
+            .field("redact_url", &self.redact_url)
             .finish_non_exhaustive()
     }
 }
