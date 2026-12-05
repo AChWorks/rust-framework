@@ -1817,7 +1817,7 @@ where
     /// Returns `query` with the joins and conditions that reach the related rows from the parent.
     /// For a relation with `of_many`, the query keeps only the row it picks for each parent.
     fn related(&self, query: Builder<N>) -> Builder<N> {
-        self.joined(query, self.intermediate()).filter(self.picked(None))
+        self.apply_pick(self.joined(query, self.intermediate()), None)
     }
 
     /// Returns `query` joined to the table that links it to the parent.
@@ -1872,8 +1872,8 @@ where
         }
     }
 
-    /// Returns the condition that a related row is the one that `of_many` picks for its parent, or
-    /// `None` for a relation without `of_many`.
+    /// Restricts `query`, a query of the related rows, to the single row that `of_many` picks for
+    /// each parent, or returns `query` unchanged for a relation without `of_many`.
     ///
     /// With `keys`, the pick reads only the related rows of the parents with those keys. Without
     /// them, as in `has`, it reads every parent's related rows. Either way the subquery doesn't
@@ -1881,53 +1881,89 @@ where
     ///
     /// As in Eloquent, a grouped subquery finds each parent's largest or smallest value of the
     /// column, which an index answers without reading every row, and `max` and `min` skip NULLs.
-    /// Ranking by key then breaks ties among the rows that hold that value, which works for keys
-    /// such as PostgreSQL's `uuid` that have no `max`. A relation that picks by such a key ranks
-    /// all of a parent's rows instead. Conditions that a caller adds apply after the pick.
-    fn picked(&self, keys: Option<&[K]>) -> Option<Condition> {
-        let of_many = self.of_many?;
+    /// For keys that support `max` and `min`, the query joins that grouped extreme directly (with
+    /// a second grouped join breaking ties by key), avoiding `row_number()`. Keys such as
+    /// PostgreSQL's `uuid` that have no `max` fall back to `row_number()`. Conditions that a
+    /// caller adds apply after the pick.
+    fn apply_pick<T>(&self, query: Builder<T>, keys: Option<&[K]>) -> Builder<T> {
+        let Some(of_many) = self.of_many else {
+            return query;
+        };
         let by_key = of_many.column == N::META.key.name();
         let only_keys = |query: Builder<N>, partition: &Expr| match keys {
             Some(keys) => query.filter(partition.clone().is_in(keys.iter().cloned())),
             None => query,
         };
+        let extreme = |mut sub_query: Builder<N>, partition: &Expr, value: Expr| {
+            let agg = match of_many.direction {
+                Direction::Desc => value.max(),
+                Direction::Asc => value.min(),
+            };
+            sub_query.select.columns = vec![partition.clone().alias(PARTITION), agg.alias(EXTREME)];
+            sub_query.select.group_by = vec![partition.clone()];
+            only_keys(sub_query, partition)
+        };
+        let target_key = col(format!("{}.{}", N::META.table, N::META.key.name()));
+
+        if <N::Key as ModelKey>::AGGREGATES {
+            let Candidates {
+                query: candidates,
+                key,
+                partition,
+                column,
+            } = self.candidates(of_many);
+            let picked = if by_key {
+                extreme(candidates, &partition, key)
+            } else {
+                let values = extreme(candidates.filter(!column.clone().is_null()), &partition, column);
+                let Candidates {
+                    query: tied,
+                    key: tied_key,
+                    partition: tied_partition,
+                    column: tied_column,
+                } = self.candidates(of_many);
+                let alias = reserved_alias();
+                let on = col(format!("{alias}.{PARTITION}")).eq(tied_partition.clone())
+                    & col(format!("{alias}.{EXTREME}")).eq(tied_column);
+                extreme(tied.join(sub(values, &alias), on), &tied_partition, tied_key)
+            };
+            let alias = reserved_alias();
+            let on = col(format!("{alias}.{PARTITION}")).eq(self.through_column())
+                & col(format!("{alias}.{EXTREME}")).eq(target_key);
+            return query.join(sub(picked, &alias), on);
+        }
 
         let Candidates {
-            mut query,
+            query: mut ranked,
             key,
             partition,
             column,
         } = self.candidates(of_many);
-        if by_key && !<N::Key as ModelKey>::AGGREGATES {
-            query = only_keys(query, &partition);
+        if by_key {
+            ranked = only_keys(ranked, &partition);
         } else {
             let Candidates {
-                query: mut extremes,
+                query: extremes,
                 partition: group,
                 column: value,
                 ..
             } = self.candidates(of_many);
-            let value = match of_many.direction {
-                Direction::Desc => value.max(),
-                Direction::Asc => value.min(),
-            };
-            extremes.select.columns = vec![group.clone().alias(PARTITION), value.alias(EXTREME)];
-            extremes.select.group_by = vec![group.clone()];
+            let values = extreme(extremes.filter(!value.clone().is_null()), &group, value);
             let alias = reserved_alias();
             let on = col(format!("{alias}.{PARTITION}")).eq(partition.clone())
                 & col(format!("{alias}.{EXTREME}")).eq(column.clone());
-            query = query.join(sub(only_keys(extremes, &group), &alias), on);
+            ranked = ranked.join(sub(values, &alias), on);
         }
 
         let mut order = vec![key.clone().order(of_many.direction)];
         if !by_key {
             order.insert(0, column.order(of_many.direction));
         }
-        query.select.columns = vec![key.into(), row_number(vec![partition], order).alias(ROW)];
-        let mut first = query.wrapped(RANKED).filter(col(format!("{RANKED}.{ROW}")).eq(1));
+        ranked.select.columns = vec![key.into(), row_number(vec![partition], order).alias(ROW)];
+        let mut first = ranked.wrapped(RANKED).filter(col(format!("{RANKED}.{ROW}")).eq(1));
         first.select.columns = vec![col(format!("{RANKED}.{}", N::META.key.name())).into()];
 
-        Some(col(format!("{}.{}", N::META.table, N::META.key.name())).is_in(first))
+        query.filter(target_key.is_in(first))
     }
 
     /// Returns the related rows that `of_many` picks from, under aliases so they don't clash with
@@ -2012,7 +2048,7 @@ where
     ) -> Result<()> {
         let keys = self.keys(parents);
         let query = self.joined(on_parents(query, parents), self.intermediate());
-        let pick = |keys: &[K]| self.picked(Some(keys));
+        let pick = |chunk: Builder, keys: &[K]| self.apply_pick(chunk, Some(keys));
         let rows = related_rows::<N, K, S::Join>(query, self.through_column(), keys, pick, location).await?;
         self.distribute(parents, rows).map_err(|error| error.at(location))
     }
@@ -2039,10 +2075,10 @@ where
 
         let mut rows = HashMap::new();
         for keys in self.keys(parents).chunks(CHUNK) {
-            let chunk = grouped
-                .clone()
-                .filter(through.clone().is_in(keys.iter().cloned()))
-                .filter(self.picked(Some(keys)));
+            let chunk = self.apply_pick(
+                grouped.clone().filter(through.clone().is_in(keys.iter().cloned())),
+                Some(keys),
+            );
             for row in chunk.into_query().select().await? {
                 rows.insert(row.try_get::<K>(THROUGH)?, row);
             }
@@ -2089,9 +2125,10 @@ where
         }
         query.creates.extend(Creates::Sets(creates));
 
-        query
-            .filter(self.through_column().eq(key.clone()))
-            .filter(self.picked(Some(std::slice::from_ref(key))))
+        self.apply_pick(
+            query.filter(self.through_column().eq(key.clone())),
+            Some(std::slice::from_ref(key)),
+        )
     }
 
     fn load<'a>(
@@ -2269,7 +2306,7 @@ async fn related_rows<N: Model, K, J: JoinItem<N>>(
     query: Builder<N>,
     through: Expr,
     keys: Vec<K>,
-    pick: impl Fn(&[K]) -> Option<Condition>,
+    pick: impl Fn(Builder, &[K]) -> Builder,
     location: &'static Location<'static>,
 ) -> Result<Vec<(K, N, J)>>
 where
@@ -2286,10 +2323,7 @@ where
 
     let mut related = Vec::new();
     for keys in keys.chunks(CHUNK) {
-        let chunk = rows
-            .clone()
-            .filter(through.clone().is_in(keys.iter().cloned()))
-            .filter(pick(keys));
+        let chunk = pick(rows.clone().filter(through.clone().is_in(keys.iter().cloned())), keys);
         let chunk = if per_parent {
             ranked::<N>(chunk, through.clone())
         } else {

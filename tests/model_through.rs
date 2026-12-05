@@ -712,11 +712,11 @@ async fn of_many_picks_one_row_per_parent(app: Application) -> laravel::Result<(
 }
 
 /// A subquery correlated with each related row runs once per row, which MySQL makes quadratic in a
-/// parent's related rows, so loading picks among the parents' rows with one ranked subquery.
+/// parent's related rows, so `of_many` joins a grouped `max`/`min` subquery without `row_number()`.
 async fn of_many_picks_among_the_parents_rows_at_once(app: Application) -> laravel::Result<()> {
     app.scope(async || {
         seed().await?;
-        let ranked = |sql: &String| sql.contains("row_number() over (partition by");
+        let grouped = |sql: &String| sql.contains("group by") && !sql.contains("row_number()");
 
         let (environments, queries) = statements(async || {
             Environment::query()
@@ -728,7 +728,7 @@ async fn of_many_picks_among_the_parents_rows_at_once(app: Application) -> larav
         })
         .await?;
         assert_eq!(queries.len(), 3, "{queries:#?}");
-        assert!(queries[1..].iter().all(ranked), "{queries:#?}");
+        assert!(queries[1..].iter().all(grouped), "{queries:#?}");
         let largest: Vec<Option<&str>> = environments.iter().map(|it| commit(&it.largest_deployment)).collect();
         assert_eq!(largest, [Some("c"), Some("f"), Some("e"), None]);
         let counts: Vec<u64> = environments.iter().map(|it| it.latest_deployment.count()).collect();
@@ -736,8 +736,18 @@ async fn of_many_picks_among_the_parents_rows_at_once(app: Application) -> larav
 
         let production = Environment::find_or_fail(1).await?;
         let (latest, queries) = statements(async || production.latest_deployment().first().await).await?;
-        assert!(queries.iter().all(ranked), "{queries:#?}");
+        assert!(queries.iter().all(grouped), "{queries:#?}");
         assert_eq!(latest.map(|it| it.commit), Some("c".to_owned()));
+
+        let (matched, queries) = statements(async || {
+            Environment::query()
+                .has_where(Environment::latest_deployment, Deployment::commit.eq("c"))
+                .get()
+                .await
+        })
+        .await?;
+        assert!(queries.iter().all(grouped), "{queries:#?}");
+        assert_eq!(matched.into_iter().map(|it| it.id).collect::<Vec<_>>(), [1]);
 
         Ok(())
     })
