@@ -123,6 +123,10 @@ impl BatchSpec {
             let manager = QueueManager::of(context.services());
             let id = self.id;
             let continues = continuation.is_some();
+            if let Some((chain, _)) = &continuation {
+                self.options.connection = self.options.connection.or_else(|| chain.connection.clone());
+                self.options.queue = self.options.queue.or_else(|| chain.queue.clone());
+            }
             self.options.continuation = continuation.map(|(chain, member_of)| Continuation { chain, member_of });
             if manager.fakes.record_batch(&self) {
                 return Ok(id);

@@ -522,7 +522,7 @@ async fn a_chain_that_cant_go_on_after_its_batch_fails_and_finishes_its_own_batc
     let id = dispatch(
         &app,
         queue::batch(
-            queue::chain(queue::batch([item("inner")]))
+            queue::chain(queue::batch([item("inner")]).on_connection("database"))
                 .then(item("never"))
                 .on_connection("missing")
                 .catch(Note("catch".into())),
@@ -885,6 +885,28 @@ async fn the_fake_records_batches_without_running_them() {
             queue::find_batch(id).await.unwrap().unwrap().is_cancelled(),
             "the fake cancels a batch it recorded"
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_batch_in_a_chain_takes_the_chains_queue_unless_it_sets_its_own() {
+    let app = fake_application();
+
+    app.scope(async || {
+        let queue = queue::fake();
+
+        queue::chain(queue::batch([item("x")]).name("inherits"))
+            .on_queue("emails")
+            .await
+            .unwrap();
+        queue::chain(queue::batch([item("y")]).name("overrides").on_queue("priority"))
+            .on_queue("emails")
+            .await
+            .unwrap();
+
+        queue.assert_batched(|batch| batch.name() == Some("inherits") && batch.queue() == Some("emails"));
+        queue.assert_batched(|batch| batch.name() == Some("overrides") && batch.queue() == Some("priority"));
     })
     .await;
 }
