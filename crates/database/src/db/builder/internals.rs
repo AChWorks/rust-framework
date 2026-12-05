@@ -77,6 +77,10 @@ pub trait BuilderInternals {
     /// Fails when the driver doesn't support `UPDATE ... RETURNING`, when the query fails, or when
     /// the returned row doesn't map into `T`.
     fn update_returning_first<T: FromRow>(&self, values: Values) -> impl Future<Output = Result<Option<T>>> + Send;
+
+    /// The same query as an untyped row query, dropping model eager loads so a subsystem can
+    /// project columns for a subquery.
+    fn untyped(&self) -> Builder;
 }
 
 impl ConditionInternals for Condition {
@@ -141,6 +145,10 @@ impl<M> BuilderInternals for Builder<M> {
     #[track_caller]
     fn update_returning_first<T: FromRow>(&self, values: Values) -> impl Future<Output = Result<Option<T>>> + Send {
         Builder::update_returning_first(self, values)
+    }
+
+    fn untyped(&self) -> Builder {
+        self.retyped::<()>()
     }
 }
 

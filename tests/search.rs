@@ -514,11 +514,106 @@ async fn search_pages_keep_the_query_string(app: Application) -> laravel::Result
     Ok(())
 }
 
+/// A model with only a `full_text` column, which PostgreSQL already indexes without a `UNION`.
+#[model(table = "posts", searchable(index = "body_only_posts"))]
+pub struct BodyOnlyPost {
+    pub id: i64,
+    #[search(full_text)]
+    pub body: String,
+}
+
+impl Searchable for BodyOnlyPost {}
+
+async fn a_mixed_search_uses_the_postgres_full_text_index(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        seed().await?;
+
+        let driver = db::default_connection()?.driver();
+        let captured = Arc::new(Mutex::new(Vec::<String>::new()));
+        let log = Arc::clone(&captured);
+        db::listen(move |info| {
+            log.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(info.sql.clone());
+        });
+
+        let mixed = Post::search("rust").filter(Post::published.eq(true)).keys().await?;
+        assert_eq!(mixed.len(), 3);
+        let mixed_sql = captured
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop()
+            .expect("the mixed search ran a query");
+
+        let _ = BodyOnlyPost::search("rust").keys().await?;
+        let full_text_only_sql = captured
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop()
+            .expect("the full-text-only search ran a query");
+
+        if driver != Driver::Postgres {
+            assert!(
+                !mixed_sql.contains(" union "),
+                "{driver:?} should keep a plain OR without a union:\n{mixed_sql}"
+            );
+            return Ok(());
+        }
+
+        // PostgreSQL unions the filtered like and full-text keys so both branches keep the
+        // outer filter and `indexed` scope while using the full-text GIN index.
+        let (likes_branch, full_text_branch) = mixed_sql
+            .split_once(" union ")
+            .expect("PostgreSQL mixed search should union the like and full-text keys");
+        for branch in [likes_branch, full_text_branch] {
+            assert!(
+                branch.contains(r#""posts"."published""#),
+                "filter missing from branch:\n{mixed_sql}"
+            );
+            assert!(
+                branch.contains(r#""posts"."archived""#),
+                "indexed scope missing from branch:\n{mixed_sql}"
+            );
+        }
+        assert!(
+            !full_text_only_sql.contains(" union "),
+            "a full-text-only model needs no union:\n{full_text_only_sql}"
+        );
+
+        let plan = db::transaction(async |tx| {
+            tx.query("set local enable_seqscan = off").statement().await?;
+            let lines: Vec<String> = tx
+                .query(db::sqlx::AssertSqlSafe(format!("explain {mixed_sql}")))
+                .bind(false)
+                .bind(false)
+                .bind(true)
+                .bind("%rust%")
+                .bind("rust%")
+                .bind(false)
+                .bind(true)
+                .bind("rust")
+                .bind("rust")
+                .select_as()
+                .await?;
+            Ok(lines.join("\n"))
+        })
+        .await?;
+        assert!(
+            plan.contains("posts_body_fulltext"),
+            "the search didn't use posts_body_fulltext:\n{mixed_sql}\n{plan}"
+        );
+
+        Ok(())
+    })
+    .await
+}
+
 on_each_database! {
     a_search_matches_text_prefixes_and_full_text => "laravel_search_text",
     a_search_applies_the_model_querys_filters_and_orders => "laravel_search_filters",
     a_search_rejects_what_only_sql_can_run => "laravel_search_rules",
     search_pages_keep_the_query_string => "laravel_search_pages",
+    a_mixed_search_uses_the_postgres_full_text_index => "laravel_search_index",
 }
 
 /// The scenarios that read what each sync sends, on the `memory` engine.

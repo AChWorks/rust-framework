@@ -478,13 +478,15 @@ pub(crate) mod database {
             )));
         }
         // SQLite has no full-text index, so it matches a full-text field as it matches `#[search]`...
-        let indexes_full_text = base.driver()? != Driver::Sqlite;
+        let driver = base.driver()?;
+        let indexes_full_text = driver != Driver::Sqlite;
         let column = |name: &str| col(format!("{}.{name}", M::META.table));
         let terms = search.terms.trim();
         // As in Scout, a row matches when one of its text fields holds the whole terms, and blank
         // terms match every row...
         let mut query = base;
         let mut relevance = None;
+        let mut filtered_in_branches = false;
         if !terms.is_empty() {
             let mut matches: Vec<Condition> = Vec::new();
             let mut full_text = Vec::new();
@@ -496,14 +498,41 @@ pub(crate) mod database {
                 }
             }
             if !full_text.is_empty() {
-                matches.push(db::search(full_text.clone(), terms).into());
-                relevance = Some(db::search(full_text, terms));
+                relevance = Some(db::search(full_text.clone(), terms));
             }
-            query = query.filter(db::any(matches));
+            if driver == Driver::Postgres && !full_text.is_empty() && !matches.is_empty() {
+                // On PostgreSQL, ORing a full-text predicate with an unindexed `ILIKE` keeps the
+                // full-text GIN index unused and parses every row with `to_tsvector`. Unioning the
+                // filtered keys lets each branch use its own indexes, pushes filters into both
+                // scans, and spills cleanly on common terms.
+                let mut filtered = query.clone().unordered();
+                for filter in filters {
+                    filtered = filtered.filter(filter.clone());
+                }
+                let key = M::META.key.expr();
+                let like_keys = filtered
+                    .clone()
+                    .filter(db::any(matches))
+                    .untyped()
+                    .select([key.clone()]);
+                let full_text_keys = filtered
+                    .filter(db::search(full_text, terms))
+                    .untyped()
+                    .select([key.clone()]);
+                query = query.filter(key.is_in(db::union([like_keys, full_text_keys])));
+                filtered_in_branches = true;
+            } else {
+                if !full_text.is_empty() {
+                    matches.push(db::search(full_text, terms).into());
+                }
+                query = query.filter(db::any(matches));
+            }
         }
 
-        for filter in filters {
-            query = query.filter(filter.clone());
+        if !filtered_in_branches {
+            for filter in filters {
+                query = query.filter(filter.clone());
+            }
         }
         for order in orders {
             query = query.order_by(order.clone());
