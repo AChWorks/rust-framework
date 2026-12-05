@@ -559,6 +559,12 @@ pub fn csp_nonce() -> Option<String> {
     nonce_in(&context)
 }
 
+/// The nonce set for the current request, or `None` outside the application, such as when an error
+/// page is rendered after the request's task ended.
+pub(crate) fn current_csp_nonce() -> Option<String> {
+    Context::current().and_then(|context| nonce_in(&context))
+}
+
 fn nonce_in(context: &Context) -> Option<String> {
     context
         .local::<CspNonce>()
