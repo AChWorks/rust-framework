@@ -2,7 +2,7 @@
 
 use std::borrow::Borrow;
 use std::panic::Location;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use futures_util::TryStreamExt;
 use futures_util::future::BoxFuture;
@@ -15,7 +15,7 @@ use crate::db::{
     AnyRow, Builder, ColumnName, Condition, Decode, Expr, ExprKind, IntoColumn, IntoExpr, MultipleRecordsFound,
     RecordNotFound, col,
 };
-use crate::db::{On, Source, read};
+use crate::db::{On, Source};
 use crate::pagination::{CursorPaginator, Paginate, Paginator, SimplePaginator};
 
 /// Returns a new query of `M` on the model's connection.
@@ -299,25 +299,21 @@ impl<M: Model> Builder<M> {
             query.select.order_by.push(M::META.key.asc());
         }
         select_joined_orders::<M>(&mut query);
-        let connection = query.read_connection();
-        let plan: Arc<Mutex<Option<HydratePlan<M>>>> = Arc::new(Mutex::new(None));
-        let store = Arc::clone(&plan);
         crate::pagination::cursor_paginate(
             query,
             per_page,
             move |page| {
                 Box::pin(async move {
                     let prepared = prepared_rows(&page, location)?;
-                    *store.lock().unwrap() = Some(prepared.plan);
-                    prepared.rows.into_query().select().await
+                    let (rows, reader) = prepared.rows.rows().await?;
+                    Ok((rows, (reader, prepared.plan)))
                 })
             },
-            move |rows| {
+            move |rows, (reader, plan)| {
                 Box::pin(async move {
-                    let plan = plan.lock().unwrap().take().unwrap_or_default();
                     let models = rows
                         .iter()
-                        .map(|row| hydrate_row(row, read(row, connection.as_ref())?, &plan.inlined, location))
+                        .map(|row| hydrate_row(row, reader.read(row)?, &plan.inlined, location))
                         .collect::<Result<Vec<_>>>()?;
                     loaded(plan.loaders, models, location).await
                 })
@@ -534,15 +530,6 @@ impl<M: Model> Builder<M> {
 struct HydratePlan<M> {
     inlined: Vec<InlineColumn<M>>,
     loaders: Vec<Arc<dyn Loader<M>>>,
-}
-
-impl<M> Default for HydratePlan<M> {
-    fn default() -> Self {
-        Self {
-            inlined: Vec::new(),
-            loaders: Vec::new(),
-        }
-    }
 }
 
 struct PreparedRows<M> {

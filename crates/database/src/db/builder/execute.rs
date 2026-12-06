@@ -1090,11 +1090,6 @@ impl<M> Builder<M> {
         self.prepare(Statement::Select(&self.select))
     }
 
-    /// The provenance of the connection the query runs on, when it resolves, for the models it reads.
-    pub(crate) fn read_connection(&self) -> Option<crate::model::__Connection> {
-        self.on.connection().ok().map(|connection| connection.read_connection())
-    }
-
     /// Resolve the connection now, so the default connection and scoped overrides at the call site apply.
     #[track_caller]
     pub(super) fn execution(&self) -> Result<Execution> {

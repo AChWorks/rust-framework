@@ -497,6 +497,71 @@ async fn an_on_demand_model_cannot_be_queued_as_a_registered_connection() {
     );
 }
 
+async fn deferred_cursor_connections(model_query: bool) {
+    let kind = if model_query { "model" } else { "builder" };
+    let (directory, app) = application(&format!("queue-models-cursor-{kind}")).await;
+    seed(&app).await;
+    app.scope(async || {
+        archive_user(&directory).await?;
+        let paginate = |explicit: Option<&str>| {
+            if model_query {
+                let query = User::query().filter(User::id.eq(1));
+                explicit
+                    .map_or(query.clone(), |name| query.connection(name))
+                    .cursor_paginate(2)
+            } else {
+                let query = db::table("users").filter(db::col("id").eq(1)).order_by("id");
+                explicit
+                    .map_or(query.clone(), |name| query.connection(name))
+                    .cursor_paginate::<User>(2)
+            }
+        };
+        for (construction, execution, explicit, expected) in [
+            ("archive", "primary", None, "Taylor"),
+            ("primary", "archive", None, "Archive"),
+            ("primary", "primary", Some("archive"), "Archive"),
+            ("archive", "archive", Some("primary"), "Taylor"),
+        ] {
+            let pending = db::using_connection(construction, async { paginate(explicit) }).await;
+            let page = db::using_connection(execution, async { pending.await }).await?;
+            assert_eq!(page.items().len(), 1);
+            let author = page.into_items().pop().unwrap();
+            assert_eq!(author.id, 1);
+            assert_eq!(author.name, expected);
+            Announce {
+                author,
+                readers: Vec::new(),
+            }
+            .dispatch()
+            .await?;
+        }
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+
+    work(&app).await.assert_successful();
+    assert_eq!(
+        records(&app).await,
+        [
+            "Taylor announced to []",
+            "Archive announced to []",
+            "Archive announced to []",
+            "Taylor announced to []"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn deferred_model_cursor_models_restore_from_the_executed_connection() {
+    deferred_cursor_connections(true).await;
+}
+
+#[tokio::test]
+async fn deferred_builder_cursor_models_restore_from_the_executed_connection() {
+    deferred_cursor_connections(false).await;
+}
+
 #[tokio::test]
 async fn queued_models_restore_from_the_connections_they_were_read_from() {
     let (directory, app) = application("queue-models-connections").await;
