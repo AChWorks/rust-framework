@@ -827,6 +827,134 @@ pub(crate) mod database {
         .unwrap();
     }
 
+    #[cfg(any(feature = "database-sqlite", feature = "database-postgres"))]
+    pub(crate) async fn transactional_suppressed_insert_contract(app: &Application) {
+        app.scope(async || {
+            let connection = db::default_connection()?;
+            // Both backends can successfully execute an INSERT without storing the row.
+            match connection.driver() {
+                db::Driver::Sqlite => {
+                    connection
+                        .query(
+                            "CREATE TRIGGER suppress_queue_insert BEFORE INSERT ON jobs \
+                             WHEN NEW.queue = 'suppressed' BEGIN SELECT RAISE(IGNORE); END",
+                        )
+                        .statement()
+                        .await?;
+                }
+                db::Driver::Postgres => {
+                    connection
+                        .query(
+                            "CREATE OR REPLACE FUNCTION suppress_queue_insert() RETURNS trigger LANGUAGE plpgsql \
+                             AS $$ BEGIN RETURN NULL; END; $$",
+                        )
+                        .statement()
+                        .await?;
+                    connection
+                        .query(
+                            "CREATE TRIGGER suppress_queue_insert BEFORE INSERT ON jobs FOR EACH ROW \
+                             WHEN (NEW.queue = 'suppressed') EXECUTE FUNCTION suppress_queue_insert()",
+                        )
+                        .statement()
+                        .await?;
+                }
+                db::Driver::MySql | db::Driver::MariaDb => return Ok(()),
+            }
+            connection.query("DELETE FROM jobs").statement().await?;
+            connection
+                .query("DROP TABLE IF EXISTS transactional_suppressed_writes")
+                .statement()
+                .await?;
+            connection
+                .query("CREATE TABLE transactional_suppressed_writes (id BIGINT PRIMARY KEY)")
+                .statement()
+                .await?;
+
+            let error = connection
+                .transaction(async |tx| {
+                    tx.query("INSERT INTO transactional_suppressed_writes VALUES (1)")
+                        .statement()
+                        .await?;
+                    Ping.dispatch().on_queue("suppressed").transactional().await?;
+                    Ok(())
+                })
+                .await
+                .expect_err("a successful statement without a job row must fail transactional dispatch");
+            assert!(!error.is::<db::AfterCommitError>(), "{error:#}");
+            assert!(error.to_string().contains("did not insert a job row"), "{error:#}");
+            assert!(error.to_string().contains("jobs"), "{error:#}");
+            assert!(error.to_string().contains("suppressed"), "{error:#}");
+            assert_eq!(connection.table("transactional_suppressed_writes").count().await?, 0);
+            assert_eq!(connection.table("jobs").count().await?, 0);
+
+            // Ordinary dispatch keeps its existing behavior, including when an INSERT is suppressed.
+            connection
+                .transaction(async |tx| {
+                    tx.query("INSERT INTO transactional_suppressed_writes VALUES (2)")
+                        .statement()
+                        .await?;
+                    Ping.dispatch().on_queue("suppressed").await?;
+                    Ok(())
+                })
+                .await?;
+            assert_eq!(connection.table("transactional_suppressed_writes").count().await?, 1);
+            assert_eq!(connection.table("jobs").count().await?, 0);
+
+            // The same table still supports ordinary transactional enqueue when the row is not suppressed.
+            let id = connection
+                .transaction(async |tx| {
+                    tx.query("INSERT INTO transactional_suppressed_writes VALUES (3)")
+                        .statement()
+                        .await?;
+                    let id = Ping.dispatch().transactional().await?;
+                    assert_eq!(connection.table("jobs").count().await?, 1);
+                    Ok(id)
+                })
+                .await?;
+            assert_eq!(connection.table("transactional_suppressed_writes").count().await?, 2);
+            let stored = rows(&connection).await;
+            assert_eq!(stored.len(), 1);
+            assert_eq!(
+                serde_json::from_str::<Value>(&stored[0].payload).unwrap()["id"],
+                id.to_string()
+            );
+
+            match connection.driver() {
+                db::Driver::Sqlite => {
+                    connection
+                        .query("DROP TRIGGER suppress_queue_insert")
+                        .statement()
+                        .await?;
+                }
+                db::Driver::Postgres => {
+                    connection
+                        .query("DROP TRIGGER suppress_queue_insert ON jobs")
+                        .statement()
+                        .await?;
+                    connection
+                        .query("DROP FUNCTION suppress_queue_insert()")
+                        .statement()
+                        .await?;
+                }
+                db::Driver::MySql | db::Driver::MariaDb => unreachable!(),
+            }
+            connection
+                .query("DROP TABLE transactional_suppressed_writes")
+                .statement()
+                .await?;
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[cfg(feature = "database-sqlite")]
+    #[tokio::test]
+    async fn sqlite_transactional_dispatch_fails_when_the_insert_stores_no_job() {
+        let app = application("sqlite::memory:").await;
+        transactional_suppressed_insert_contract(&app).await;
+    }
+
     #[cfg(feature = "database-sqlite")]
     #[tokio::test]
     async fn sqlite_transactional_dispatch_commits_and_rolls_back_with_domain_writes() {

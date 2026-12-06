@@ -108,8 +108,9 @@ impl<J: Job> PendingDispatch<J> {
     /// level that prevents dirty reads. This does not guarantee exactly-once execution.
     ///
     /// Awaiting returns an error if no transaction is active in this task, if the queue cannot
-    /// join that transaction, or if the insert fails. Debounced jobs use independent cache
-    /// state, so they cannot use this mode. Propagate the error to roll back the transaction.
+    /// join that transaction, if the insert fails, or if the database reports that no row was inserted.
+    /// Debounced jobs use independent cache state, so they cannot use this mode.
+    /// Propagate the error to roll back the transaction.
     /// A queue fake simulates the insert and exposes the record only when the transaction commits.
     #[cfg(feature = "database")]
     pub fn transactional(mut self) -> Self {

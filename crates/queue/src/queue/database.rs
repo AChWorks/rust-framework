@@ -110,9 +110,16 @@ impl ReserveUntil for Jobs {
         frame: &Arc<crate::db::callbacks::Frame>,
     ) -> Result<()> {
         let now = system_timestamp();
-        self.table()?
+        let inserted = self
+            .table()?
             .insert_transactional(job(queue, payload, later(now, delay), now), frame)
             .await?;
+        if inserted == 0 {
+            return Err(crate::error::fail(format!(
+                "transactional dispatch did not insert a job row into table `{}` for queue `{queue}` (zero affected rows)",
+                self.table
+            )));
+        }
         Ok(())
     }
 

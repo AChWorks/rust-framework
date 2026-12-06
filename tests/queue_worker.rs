@@ -668,6 +668,8 @@ async fn database_contracts(url: String) {
     crate::queue::database::push_contract(&app).await;
     crate::queue::database::transaction_contract(&app).await;
     crate::queue::database::transactional_contract(&app, &url).await;
+    #[cfg(feature = "database-postgres")]
+    crate::queue::database::transactional_suppressed_insert_contract(&app).await;
     crate::queue::database::bulk_contract(&app).await;
     let app = application(url.clone()).await;
     sizes_contract(&app).await;
