@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use super::ComparableTo;
 use super::loaded::Aggregates;
 use crate::Result;
-use crate::db::{AnyRow, Condition, Decode, Direction, Expr, IntoExpr, Order};
+use crate::db::{Condition, Decode, Direction, Expr, IntoExpr, Order, Row};
 use crate::numeric::Decimal;
 use crate::time::Timestamp;
 use crate::time::civil::{Date, DateTime, Time};
@@ -234,7 +234,7 @@ pub enum Aggregate {
         column: Expr,
         /// Decodes the value from a parent's aggregate row under the given alias, or from `None`
         /// when the parent has no related rows.
-        decode: fn(Option<&AnyRow>, &str) -> Result<serde_json::Value>,
+        decode: fn(Option<&Row>, &str) -> Result<serde_json::Value>,
     },
 }
 
@@ -337,12 +337,12 @@ impl Aggregate {
 
     /// Puts the value computed for one parent into its relation field. The `row` is the parent's
     /// aggregate row, or `None` when the parent has no related rows.
-    pub(super) fn put(&self, aggregates: &mut Aggregates, row: Option<&AnyRow>) -> Result<()> {
+    pub(super) fn put(&self, aggregates: &mut Aggregates, row: Option<&Row>) -> Result<()> {
         self.put_from(aggregates, row, AGGREGATE)
     }
 
     /// Like [`Self::put`], reading the computed column under `alias`.
-    pub(super) fn put_from(&self, aggregates: &mut Aggregates, row: Option<&AnyRow>, alias: &str) -> Result<()> {
+    pub(super) fn put_from(&self, aggregates: &mut Aggregates, row: Option<&Row>, alias: &str) -> Result<()> {
         let count = || -> Result<u64> { row.map_or(Ok(0), |row| row.try_get(alias)) };
         match self {
             Self::Count => aggregates.count = Some(count()?),
@@ -357,7 +357,7 @@ impl Aggregate {
 }
 
 /// Decodes a sum. The sum is 0 when no row has a value, rather than SQL's NULL.
-fn decode_sum<S: Decode + Serialize + Default>(row: Option<&AnyRow>, alias: &str) -> Result<serde_json::Value> {
+fn decode_sum<S: Decode + Serialize + Default>(row: Option<&Row>, alias: &str) -> Result<serde_json::Value> {
     let sum = match row {
         Some(row) => row.try_get::<Option<S>>(alias)?.unwrap_or_default(),
         None => S::default(),
@@ -366,7 +366,7 @@ fn decode_sum<S: Decode + Serialize + Default>(row: Option<&AnyRow>, alias: &str
 }
 
 /// Decodes a maximum, minimum, or average. The value is null when no row has a value.
-fn decode_value<V: Decode + Serialize>(row: Option<&AnyRow>, alias: &str) -> Result<serde_json::Value> {
+fn decode_value<V: Decode + Serialize>(row: Option<&Row>, alias: &str) -> Result<serde_json::Value> {
     let value = match row {
         Some(row) => row.try_get::<Option<V>>(alias)?,
         None => None,

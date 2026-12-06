@@ -143,7 +143,7 @@ mod database {
     use std::borrow::Cow;
 
     use super::Provider;
-    use crate::db::{AnyRow, Decode, JsonElement, Nullable, Value};
+    use crate::db::{Decode, JsonElement, Nullable, Row, Value};
 
     impl JsonElement for Provider {}
 
@@ -172,7 +172,7 @@ mod database {
     }
 
     impl Decode for Provider {
-        fn decode(row: &AnyRow, index: usize) -> crate::Result<Self> {
+        fn decode(row: &Row, index: usize) -> crate::Result<Self> {
             String::decode(row, index).map(Self::from)
         }
     }

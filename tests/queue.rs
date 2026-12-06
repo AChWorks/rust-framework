@@ -499,7 +499,7 @@ async fn missing_services_fail_the_job_naming_it() {
 #[cfg(feature = "database")]
 pub(crate) mod database {
     use laravel::config::database::ConnectionConfig;
-    use laravel::db::{self, AnyConnection};
+    use laravel::db::{self, Connection};
     use serde_json::Value;
 
     use super::*;
@@ -538,7 +538,7 @@ pub(crate) mod database {
         created_at: laravel::time::Timestamp,
     }
 
-    async fn rows(connection: &AnyConnection) -> Vec<Row> {
+    async fn rows(connection: &Connection) -> Vec<Row> {
         connection
             .query("SELECT queue, payload, attempts, reserved_at, available_at, created_at FROM jobs ORDER BY id")
             .select_as()

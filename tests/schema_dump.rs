@@ -301,10 +301,7 @@ async fn with_user(url: &str, user: &str, connection: &str, create: &str) -> lar
         .resolve::<DatabaseManager>()
         .await
         .connect(ConnectionConfig::new(url))?;
-    admin
-        .query(db::sqlx::AssertSqlSafe(create.to_owned()))
-        .unprepared()
-        .await?;
+    admin.query(db::AssertSqlSafe(create.to_owned())).unprepared().await?;
     admin.close().await;
 
     let (scheme, rest) = url.split_once("://").expect("the URL should have a scheme");
@@ -344,7 +341,7 @@ async fn round_trip(url: &str, connection: &'static str, setup: &str, expected: 
             "postgres" => format!("DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE)"),
             _ => format!("DROP DATABASE IF EXISTS `{database}`"),
         };
-        observer.query(db::sqlx::AssertSqlSafe(sql)).statement().await?;
+        observer.query(db::AssertSqlSafe(sql)).statement().await?;
         observer.close().await;
         Ok(())
     };
@@ -355,10 +352,7 @@ async fn round_trip(url: &str, connection: &'static str, setup: &str, expected: 
     dumped.command("migrate --force").await.assert_successful();
     let database = dumped.resolve::<DatabaseManager>().await.default_connection()?;
     if !setup.is_empty() {
-        database
-            .query(db::sqlx::AssertSqlSafe(setup.to_owned()))
-            .unprepared()
-            .await?;
+        database.query(db::AssertSqlSafe(setup.to_owned())).unprepared().await?;
     }
     dumped
         .command(&format!("schema:dump --database={connection}"))
@@ -532,9 +526,7 @@ async fn postgres_leftovers(url: &str) -> laravel::Result<()> {
         .await
         .connect(ConnectionConfig::new(url))?;
     observer
-        .query(db::sqlx::AssertSqlSafe(format!(
-            "DROP DATABASE \"{name}\" WITH (FORCE)"
-        )))
+        .query(db::AssertSqlSafe(format!("DROP DATABASE \"{name}\" WITH (FORCE)")))
         .statement()
         .await?;
     assert_eq!(left, Some(0));

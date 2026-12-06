@@ -52,7 +52,7 @@ async fn failure(assertion: DatabaseAssertion) -> String {
 
 async fn statement(sql: String) -> laravel::Result<()> {
     db::default_connection()?
-        .query(db::sqlx::AssertSqlSafe(sql))
+        .query(db::AssertSqlSafe(sql))
         .statement()
         .await?;
     Ok(())

@@ -245,7 +245,7 @@ async fn application(name: &str) -> (TempDir, Application) {
             "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL)",
             "CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, title TEXT NOT NULL)",
         ] {
-            connection.query(db::sqlx::AssertSqlSafe(table)).statement().await?;
+            connection.query(db::AssertSqlSafe(table)).statement().await?;
         }
         let queries = Arc::clone(&laravel::resolve::<Queries>().await?.0);
         connection.listen(move |query| queries.lock().unwrap().push(query.sql.to_string()));
@@ -307,7 +307,7 @@ async fn failed_errors(app: &Application) -> Vec<String> {
 async fn statement(app: &Application, sql: &'static str) {
     app.scope(async || {
         db::default_connection()?
-            .query(db::sqlx::AssertSqlSafe(sql))
+            .query(db::AssertSqlSafe(sql))
             .statement()
             .await
     })
@@ -683,7 +683,7 @@ async fn queue_fakes_assert_against_the_models_as_dispatched() {
 
 async fn statement_in_scope(sql: &'static str) -> laravel::Result<()> {
     db::default_connection()?
-        .query(db::sqlx::AssertSqlSafe(sql))
+        .query(db::AssertSqlSafe(sql))
         .statement()
         .await
         .map(drop)

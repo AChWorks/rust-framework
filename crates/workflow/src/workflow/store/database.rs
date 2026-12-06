@@ -9,7 +9,7 @@ use super::{
 };
 use crate::Result;
 use crate::config::workflow::DatabaseStore as DatabaseStoreConfig;
-use crate::db::{AnyConnection, Builder, DatabaseManager, col, values};
+use crate::db::{Builder, Connection, DatabaseManager, col, values};
 use crate::workflow::{RunId, Status};
 
 /// How many runs one prune statement deletes, within every database's limit on placeholders.
@@ -120,7 +120,7 @@ impl DatabaseStore {
         })
     }
 
-    fn connection(&self) -> Result<AnyConnection> {
+    fn connection(&self) -> Result<Connection> {
         self.connection.as_ref().map_or_else(
             || self.database.default_connection(),
             |name| self.database.connection(name),

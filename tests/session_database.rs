@@ -6,7 +6,7 @@ use laravel::config::Env;
 use laravel::config::database::{ConnectionConfig, Endpoint};
 use laravel::config::session::Driver;
 use laravel::crypt::{Cipher, Encrypter};
-use laravel::db::{self, AnyConnection, DatabaseManager};
+use laravel::db::{self, Connection, DatabaseManager};
 use laravel::hash::PasswordHash;
 use laravel::http::Request;
 use laravel::http::middleware::PreventStaleDatabaseReads;
@@ -70,7 +70,7 @@ struct Gate {
     release: Notify,
 }
 
-fn create_table(connection: &AnyConnection) -> String {
+fn create_table(connection: &Connection) -> String {
     let (payload, time) = match connection.driver() {
         db::Driver::MySql | db::Driver::MariaDb => ("MEDIUMTEXT", "DATETIME(6)"),
         _ => ("TEXT", "TIMESTAMP(6)"),
@@ -177,18 +177,18 @@ async fn application(connection: ConnectionConfig, lottery: Lottery) -> laravel:
 
     let connection = sessions(&app).await?;
     connection
-        .query(db::sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {TABLE}")))
+        .query(db::AssertSqlSafe(format!("DROP TABLE IF EXISTS {TABLE}")))
         .statement()
         .await?;
     connection
-        .query(db::sqlx::AssertSqlSafe(create_table(&connection)))
+        .query(db::AssertSqlSafe(create_table(&connection)))
         .statement()
         .await?;
 
     Ok(app)
 }
 
-async fn sessions(app: &Application) -> laravel::Result<AnyConnection> {
+async fn sessions(app: &Application) -> laravel::Result<Connection> {
     app.resolve::<DatabaseManager>().await.connection("sessions")
 }
 
@@ -205,7 +205,7 @@ const ALWAYS: Lottery = Lottery { wins: 1, out_of: 1 };
 async fn rows(app: &Application) -> laravel::Result<Vec<(String, laravel::time::Timestamp)>> {
     let rows = sessions(app)
         .await?
-        .query(db::sqlx::AssertSqlSafe(format!(
+        .query(db::AssertSqlSafe(format!(
             "SELECT id, last_activity FROM {TABLE} ORDER BY id"
         )))
         .select()
@@ -223,7 +223,7 @@ async fn identity(app: &Application, id: &str) -> laravel::Result<(Option<i64>, 
         _ => "?",
     };
     let row = connection
-        .query(db::sqlx::AssertSqlSafe(format!(
+        .query(db::AssertSqlSafe(format!(
             "SELECT user_id, ip_address, user_agent FROM {TABLE} WHERE id = {placeholder}"
         )))
         .bind(id)
@@ -441,7 +441,7 @@ async fn recent_writes_send_only_the_same_sessions_reads_to_the_writer(
     for (connection, title) in [(writer, "Writer title"), (ConnectionConfig::new(replica), "Old title")] {
         let connection = database.connect(connection)?;
         connection
-            .query(db::sqlx::AssertSqlSafe(create_table(&connection)))
+            .query(db::AssertSqlSafe(create_table(&connection)))
             .statement()
             .await?;
         connection
@@ -501,7 +501,7 @@ async fn rows_hold_the_session_json_and_its_last_activity() -> laravel::Result<(
 
     let row = sessions(&app)
         .await?
-        .query(db::sqlx::AssertSqlSafe(format!(
+        .query(db::AssertSqlSafe(format!(
             "SELECT id, payload, last_activity FROM {TABLE}"
         )))
         .select_one()
@@ -599,7 +599,7 @@ async fn postgres_keeps_sessions_in_the_table() -> laravel::Result<()> {
     // A guest's user_id is a literal NULL, so it fits a UUID column too...
     sessions(&app)
         .await?
-        .query(db::sqlx::AssertSqlSafe(format!(
+        .query(db::AssertSqlSafe(format!(
             "ALTER TABLE {TABLE} ALTER COLUMN user_id TYPE UUID USING NULL"
         )))
         .statement()
@@ -613,7 +613,7 @@ async fn postgres_keeps_sessions_in_the_table() -> laravel::Result<()> {
         .assert_json(json!({ "id": id, "name": "Taylor" }));
     let row = sessions(&app)
         .await?
-        .query(db::sqlx::AssertSqlSafe(format!(
+        .query(db::AssertSqlSafe(format!(
             "SELECT user_id IS NULL FROM {TABLE} WHERE id = $1"
         )))
         .bind(id)

@@ -144,8 +144,8 @@ pub async fn mysql_or_mariadb_url() -> laravel::Result<String> {
 #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
 pub async fn fresh_database(url: &str, name: &str) -> laravel::Result<laravel::config::database::ConnectionConfig> {
     use laravel::config::database::{ConnectionConfig, Database};
+    use laravel::db::AssertSqlSafe;
     use laravel::db::DatabaseManager;
-    use laravel::db::sqlx::AssertSqlSafe;
 
     let (server, _) = url.rsplit_once('/').expect("the URL names a database");
     let force = if url.starts_with("postgres") {

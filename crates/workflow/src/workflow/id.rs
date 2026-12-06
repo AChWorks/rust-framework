@@ -45,7 +45,7 @@ impl FromStr for RunId {
 #[cfg(feature = "database")]
 mod column {
     use super::RunId;
-    use crate::db::{AnyRow, Decode, Nullable, Value};
+    use crate::db::{Decode, Nullable, Row, Value};
 
     impl Nullable for RunId {
         fn null() -> Value<'static> {
@@ -66,7 +66,7 @@ mod column {
     }
 
     impl Decode for RunId {
-        fn decode(row: &AnyRow, index: usize) -> crate::Result<Self> {
+        fn decode(row: &Row, index: usize) -> crate::Result<Self> {
             uuid::Uuid::decode(row, index).map(Self)
         }
     }

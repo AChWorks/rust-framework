@@ -152,7 +152,7 @@ use laravel::prelude::*;
 
 Application::configure()
     .with_errors(|errors, _| {
-        errors.status::<laravel::db::sqlx::Error>(503);
+        errors.status::<laravel::db::DatabaseError>(503);
     })
 ```
 

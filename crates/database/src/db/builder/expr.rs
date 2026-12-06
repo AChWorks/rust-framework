@@ -7,7 +7,7 @@ use std::sync::Arc;
 use super::{Builder, JoinKind, Select};
 use crate::db::Value;
 use crate::db::identifier::TableName;
-use crate::db::sqlx::{SqlSafeStr, SqlStr};
+use crate::db::{SqlSafeStr, SqlStr};
 
 /// Name a column, such as `col("email")`, `col("users.email")`, or `col("users.*")`, or a path
 /// into a JSON column, such as `col("options->theme")` or `col("options->languages[0]")`.

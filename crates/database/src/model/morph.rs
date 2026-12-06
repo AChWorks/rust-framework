@@ -23,7 +23,7 @@ use super::query::{__Connection, __query};
 use super::relation::{__RelationMethod, CHUNK, IntoEager, IntoHas, RelatedQuery, add, correlated, load_all};
 use super::{Column, ForeignKey, Model, ModelKey};
 use crate::Result;
-use crate::db::{AnyRow, Builder, Condition, Decode, IntoCondition, IntoExpr, Nullable, Value};
+use crate::db::{Builder, Condition, Decode, IntoCondition, IntoExpr, Nullable, Row, Value};
 use crate::error::ErrorInternals as _;
 
 /// An enum of the models that a `#[morph_to]` relation may hold, such as the posts and videos
@@ -190,7 +190,7 @@ fn short_name<T>() -> &'static str {
 }
 
 impl<E: Morph> Decode for MorphType<E> {
-    fn decode(row: &AnyRow, index: usize) -> Result<Self> {
+    fn decode(row: &Row, index: usize) -> Result<Self> {
         let name = String::decode(row, index)?;
         Self::parse(&name).ok_or_else(|| crate::Error::msg(unknown::<E>(&name)))
     }
@@ -1315,7 +1315,7 @@ impl<E: Morph> MorphKey<E> {
 
     /// Reads the pair from the columns that a query selected as `type_column` and `id_column`.
     #[doc(hidden)]
-    pub fn __decode(row: &AnyRow, type_column: &str, id_column: &str) -> Result<Self> {
+    pub fn __decode(row: &Row, type_column: &str, id_column: &str) -> Result<Self> {
         Ok(Self {
             morph: row.try_get(type_column)?,
             key: row.try_get(id_column)?,

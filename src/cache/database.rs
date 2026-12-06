@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use super::{Store, add_to_integer};
 use crate::config::cache::DatabaseStore as DatabaseStoreConfig;
 use crate::container::{Container, ContainerInternals as _};
-use crate::db::{AnyConnection, Builder, DatabaseManager, Driver, Values, col, values};
+use crate::db::{Builder, Connection, DatabaseManager, Driver, Values, col, values};
 use crate::error::Result;
 
 pub(super) struct DatabaseStore {
@@ -59,7 +59,7 @@ impl DatabaseStore {
         }))
     }
 
-    fn connection(&self) -> Result<AnyConnection> {
+    fn connection(&self) -> Result<Connection> {
         self.connection.as_ref().map_or_else(
             || self.database.default_connection(),
             |name| self.database.connection(name),
@@ -69,7 +69,7 @@ impl DatabaseStore {
     /// Locks stay outside any open transaction, so other connections see a lock while it's held. On
     /// SQLite, which allows one writer, a lock outside would wait for a transaction that has written, so
     /// it joins the transaction there. Other processes can't write until the transaction ends anyway.
-    fn lock_connection(&self) -> Result<AnyConnection> {
+    fn lock_connection(&self) -> Result<Connection> {
         let connection = self
             .lock_connection
             .as_ref()

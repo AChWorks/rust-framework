@@ -1284,7 +1284,7 @@ mod database {
     use laravel::Application;
     use laravel::config::database::ConnectionConfig as DatabaseConnection;
     use laravel::config::queue::DatabaseQueue;
-    use laravel::db::{self, AnyConnection};
+    use laravel::db::{self, Connection};
     use laravel::testing::{MakesConsoleRequests, RunsWorkflows};
     use laravel::time::ToSpan;
     use laravel::workflow;
@@ -1298,7 +1298,7 @@ mod database {
     }
 
     /// Create the workflow tables using the framework's migration macro.
-    pub(crate) async fn migrate(connection: &AnyConnection) -> laravel::Result<()> {
+    pub(crate) async fn migrate(connection: &Connection) -> laravel::Result<()> {
         for table in [
             "workflow_attributes",
             "workflow_resumes",
@@ -1311,7 +1311,7 @@ mod database {
         connection.transaction(schema::migrate).await
     }
 
-    async fn migrate_queue(connection: &AnyConnection) -> laravel::Result<()> {
+    async fn migrate_queue(connection: &Connection) -> laravel::Result<()> {
         migrate(connection).await?;
         connection.query(create_table(connection.driver())).statement().await?;
         connection

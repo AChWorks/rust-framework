@@ -627,7 +627,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
         #(#into_keys)*
 
         impl ::laravel::db::FromRow for #name {
-            fn from_row(__laravel_row: &::laravel::db::AnyRow) -> #result<Self> {
+            fn from_row(__laravel_row: &::laravel::db::Row) -> #result<Self> {
                 ::core::result::Result::Ok(Self { #(#decoded),* })
             }
 

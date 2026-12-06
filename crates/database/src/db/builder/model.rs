@@ -13,11 +13,11 @@ use futures_util::future::BoxFuture;
 
 use super::{Builder, Expr, IntoExpr, Selection};
 use crate::Result;
-use crate::db::{AnyRow, Values};
+use crate::db::{Row, Values};
 use crate::error::ErrorInternals as _;
 
 /// Decoder that reads an inlined aggregate column from a row and stores it on a model.
-pub(crate) type InlinePut<M> = Box<dyn Fn(&mut M, &AnyRow) -> Result<()> + Send + Sync>;
+pub(crate) type InlinePut<M> = Box<dyn Fn(&mut M, &Row) -> Result<()> + Send + Sync>;
 
 /// A column folded into a model query's `SELECT` list, with the decoder that stores its value on
 /// each hydrated model.

@@ -10,7 +10,7 @@ use crate::clock::system_timestamp;
 use crate::config::queue::{DatabaseFailedJobs, DatabaseQueue};
 use crate::container::{Container, ContainerInternals as _};
 use crate::db::{
-    AnyConnection, Builder, BuilderInternals as _, Condition, DatabaseManager, Driver as DatabaseDriver, Expr, Values,
+    Builder, BuilderInternals as _, Condition, Connection, DatabaseManager, Driver as DatabaseDriver, Expr, Values,
     col, values,
 };
 use crate::error::Result;
@@ -148,7 +148,7 @@ impl Table {
         self.0.clone().filter(col("id").eq(id) & col("attempts").eq(attempts))
     }
 
-    async fn reserve(&self, connection: &AnyConnection, queue: &str) -> Result<Option<Reserved>> {
+    async fn reserve(&self, connection: &Connection, queue: &str) -> Result<Option<Reserved>> {
         let now = system_timestamp();
         match connection.driver() {
             DatabaseDriver::Postgres | DatabaseDriver::Sqlite => self.reserve_returning(queue, now).await,
@@ -182,12 +182,7 @@ impl Table {
         }))
     }
 
-    async fn reserve_locked(
-        &self,
-        connection: &AnyConnection,
-        queue: &str,
-        now: Timestamp,
-    ) -> Result<Option<Reserved>> {
+    async fn reserve_locked(&self, connection: &Connection, queue: &str, now: Timestamp) -> Result<Option<Reserved>> {
         connection
             .transaction(async |_| {
                 let row: Option<(i64, String, String, i64)> = self
@@ -376,7 +371,7 @@ pub(crate) fn manager(services: &Container) -> Result<Arc<DatabaseManager>> {
         .ok_or_else(|| crate::error::fail("the database queue needs the database manager"))
 }
 
-pub(crate) fn connection(database: &DatabaseManager, name: Option<&str>) -> Result<AnyConnection> {
+pub(crate) fn connection(database: &DatabaseManager, name: Option<&str>) -> Result<Connection> {
     name.map_or_else(|| database.default_connection(), |name| database.connection(name))
 }
 

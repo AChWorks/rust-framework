@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use laravel::Application;
 use laravel::config::Env;
-use laravel::db::{AnyConnection, DatabaseManager, Migrations};
+use laravel::db::{Connection, DatabaseManager, Migrations};
 use laravel::event::Event;
 use laravel::foundation::StartupError;
 use laravel::model::{Created, create, model};
@@ -35,7 +35,7 @@ fn test<T>(work: impl AsyncFnOnce() -> laravel::Result<T>) -> laravel::Result<T>
         .expect("the test shouldn't wait for another")
 }
 
-async fn database(app: &Application) -> laravel::Result<AnyConnection> {
+async fn database(app: &Application) -> laravel::Result<Connection> {
     app.resolve::<DatabaseManager>().await.default_connection()
 }
 
@@ -126,8 +126,7 @@ fn a_database_that_a_test_committed_to_is_rebuilt_for_the_next_test() -> laravel
             .insert()
             .await?;
         // As a DDL statement on MySQL does, commit the test's transaction behind its back...
-        let mut native = connection.typed::<laravel::db::sqlx::Sqlite>()?.acquire().await?;
-        laravel::db::sqlx::raw_sql("COMMIT").execute(&mut *native).await?;
+        connection.query("COMMIT").unprepared().await?;
         Ok(())
     })?;
 
@@ -285,7 +284,7 @@ fn drop_postgres_slots(server: &str, name: &str) -> laravel::Result<()> {
             let sql = format!("DROP DATABASE IF EXISTS {name}_{slot} WITH (FORCE)");
             database(&admin)
                 .await?
-                .query(laravel::db::sqlx::AssertSqlSafe(sql))
+                .query(laravel::db::AssertSqlSafe(sql))
                 .statement()
                 .await?;
         }
@@ -413,7 +412,7 @@ fn mysql_rebuilds_a_database_after_ddl_commits_a_tests_transaction() -> laravel:
             let sql = format!("DROP DATABASE IF EXISTS `{name}_{number}`");
             database(&admin)
                 .await?
-                .query(laravel::db::sqlx::AssertSqlSafe(sql))
+                .query(laravel::db::AssertSqlSafe(sql))
                 .statement()
                 .await?;
         }

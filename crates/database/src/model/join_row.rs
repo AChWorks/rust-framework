@@ -17,7 +17,7 @@ use super::query::{key_is, missing};
 use super::relation::load_all;
 use super::{Column, ComparableTo, Model, ModelNotFound};
 use crate::Result;
-use crate::db::{AnyRow, Builder, Expr, FromRow, IntoExpr, Selection, Values, col};
+use crate::db::{Builder, Expr, FromRow, IntoExpr, Row, Selection, Values, col};
 use crate::error::ErrorInternals as _;
 use crate::pagination::{Paginate, Paginator, SimplePaginator};
 use crate::time::{Timestamp, ZonedDateTime};
@@ -94,7 +94,7 @@ pub trait JoinRow: Clone + Send + Sync + 'static {
     const __UPDATED_AT: Option<&'static str>;
 
     #[doc(hidden)]
-    fn __from_row(row: &AnyRow) -> Result<Self>;
+    fn __from_row(row: &Row) -> Result<Self>;
 }
 
 /// A column of a [`JoinRow`].
@@ -190,7 +190,7 @@ pub trait JoinItem<N>: Clone + Send + Sync + 'static {
     /// Adds the join row's columns to a query of the related models.
     fn __select(columns: &mut Vec<Selection>);
 
-    fn __decode(row: &AnyRow) -> Result<Self>;
+    fn __decode(row: &Row) -> Result<Self>;
 
     fn __item(model: N, join: Self) -> Self::Item;
 
@@ -211,7 +211,7 @@ impl<N: Model> JoinItem<N> for () {
 
     fn __select(_: &mut Vec<Selection>) {}
 
-    fn __decode(_: &AnyRow) -> Result<Self> {
+    fn __decode(_: &Row) -> Result<Self> {
         Ok(())
     }
 
@@ -244,7 +244,7 @@ impl<N: Model, J: JoinRow> JoinItem<N> for J {
         );
     }
 
-    fn __decode(row: &AnyRow) -> Result<Self> {
+    fn __decode(row: &Row) -> Result<Self> {
         J::__from_row(row)
     }
 
@@ -755,7 +755,7 @@ impl<N: Model, J: JoinRow> JoinedQuery<N, J> {
 struct Decoded<N, J>(N, J);
 
 impl<N: Model, J: JoinRow> FromRow for Decoded<N, J> {
-    fn from_row(row: &AnyRow) -> Result<Self> {
+    fn from_row(row: &Row) -> Result<Self> {
         Ok(Self(N::from_row(row)?, J::__from_row(row)?))
     }
 

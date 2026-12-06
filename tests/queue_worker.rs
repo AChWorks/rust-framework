@@ -260,7 +260,7 @@ async fn application_with(url: impl Into<String>, configure: impl FnOnce(&mut Co
         let connection = db::default_connection()?;
         for table in ["jobs", "failed_jobs"] {
             connection
-                .query(db::sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
+                .query(db::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
                 .statement()
                 .await?;
         }
@@ -301,7 +301,7 @@ async fn dispatch<J: laravel::queue::Job>(app: &Application, job: J) -> JobId {
 async fn statement(app: &Application, sql: &str) {
     app.scope(async || {
         db::default_connection()?
-            .query(db::sqlx::AssertSqlSafe(sql.to_owned()))
+            .query(db::AssertSqlSafe(sql.to_owned()))
             .statement()
             .await
     })

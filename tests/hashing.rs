@@ -120,22 +120,20 @@ async fn stored_hashes_bind_and_decode_as_text() -> laravel::Result<()> {
         .select_one_as::<User>()
         .await?
         .unwrap();
-    let mut native_connection = connection.typed::<db::sqlx::Sqlite>()?.acquire().await?;
-    let native: PasswordHash = db::sqlx::query_scalar("SELECT password FROM users")
-        .fetch_one(&mut *native_connection)
+    let scalar: PasswordHash = db::query!(connection, "SELECT password FROM users")
+        .scalar()
+        .await?
+        .unwrap();
+    db::query!(connection, "INSERT INTO users (password) VALUES ({scalar})")
+        .insert()
         .await?;
-    db::sqlx::query("INSERT INTO users (password) VALUES (?)")
-        .bind(&native)
-        .execute(&mut *native_connection)
-        .await?;
-    let count: i64 = db::sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE password = ?")
-        .bind(native.clone())
-        .fetch_one(&mut *native_connection)
-        .await?;
+    let count: i64 = db::query!(connection, "SELECT COUNT(*) FROM users WHERE password = {scalar}")
+        .scalar()
+        .await?
+        .unwrap();
 
     assert_eq!(user.password, password);
     assert_eq!(user.previous_password, None);
-    assert_eq!(native, password);
     assert_eq!(count, 2);
     Ok(())
 }

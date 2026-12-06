@@ -12,8 +12,8 @@ use super::relation::load_all;
 use super::{Column, ComparableTo, InlineColumn, Loader, Model, ModelNotFound, QueryTable, Timestamps};
 use crate::Result;
 use crate::db::{
-    AnyRow, Builder, ColumnName, Condition, Decode, Expr, ExprKind, IntoColumn, IntoExpr, MultipleRecordsFound, On,
-    RecordNotFound, Source, col, read,
+    Builder, ColumnName, Condition, Decode, Expr, ExprKind, IntoColumn, IntoExpr, MultipleRecordsFound, On,
+    RecordNotFound, Row, Source, col, read,
 };
 use crate::error::ErrorInternals as _;
 use crate::pagination::{CursorPaginator, Paginate, Paginator, SimplePaginator};
@@ -572,7 +572,7 @@ fn prepared_rows<M: Model>(query: &Builder<M>, location: &'static Location<'stat
 
 /// Applies every inlined aggregate column read from `row` onto `model`.
 fn hydrate_row<M>(
-    row: &AnyRow,
+    row: &Row,
     mut model: M,
     inlined: &[InlineColumn<M>],
     location: &'static Location<'static>,

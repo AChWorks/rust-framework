@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use laravel::config::Env;
 use laravel::config::database::{ConnectionConfig, Database, Endpoint, Host, Source};
-use laravel::db::sqlx::{self, Row, Sqlite, sqlite::SqliteConnectOptions};
 use laravel::db::{DatabaseManager, Driver};
 
 fn manager() -> DatabaseManager {
@@ -13,43 +12,42 @@ fn manager() -> DatabaseManager {
 
 #[tokio::test]
 async fn initialization_runs_on_each_physical_connection_and_replacement() -> laravel::Result<()> {
-    let connection = manager()
-        .connect(
-            ConnectionConfig::sqlite(SqliteConnectOptions::new().in_memory(true))
-                .initialize("CREATE TEMP TABLE session_policy (value INTEGER)")
-                .initialize("INSERT INTO session_policy VALUES (42)"),
-        )?
-        .typed::<Sqlite>()?;
-    let mut first = connection.acquire().await?;
-    let mut second = connection.acquire().await?;
-    for lease in [&mut first, &mut second] {
-        let row = sqlx::query("SELECT value FROM session_policy")
-            .fetch_one(&mut **lease)
-            .await?;
-        assert_eq!(row.try_get::<i64, _>(0)?, 42);
+    let directory = tempfile::tempdir()?;
+    let url = format!("sqlite://{}?mode=rwc", directory.path().join("init.sqlite").display());
+    let connection = manager().connect(
+        ConnectionConfig::new(url)
+            .initialize("CREATE TEMP TABLE session_policy (value INTEGER)")
+            .initialize("INSERT INTO session_policy VALUES (42)"),
+    )?;
+    let mut first = connection.begin().await?;
+    let mut second = connection.begin().await?;
+    for tx in [&mut first, &mut second] {
+        assert_eq!(
+            tx.query("SELECT value FROM session_policy").scalar::<i64>().await?,
+            Some(42)
+        );
     }
-    first.close().await?;
-    let mut replacement = connection.acquire().await?;
+    // Drop `first` without committing so the pool closes that physical connection and creates a fresh one.
+    drop(first);
+    second.commit().await?;
+    let mut replacement = connection.begin().await?;
     assert_eq!(
-        sqlx::query("SELECT value FROM session_policy")
-            .fetch_one(&mut *replacement)
-            .await?
-            .try_get::<i64, _>(0)?,
-        42
+        replacement
+            .query("SELECT value FROM session_policy")
+            .scalar::<i64>()
+            .await?,
+        Some(42)
     );
+    replacement.commit().await?;
     Ok(())
 }
 
 #[tokio::test]
-async fn endpoint_url_replaces_native_options_but_keeps_initialization() -> laravel::Result<()> {
-    let mut config = ConnectionConfig::sqlite(SqliteConnectOptions::new().filename("missing/native.sqlite"))
-        .initialize("PRAGMA cache_size = 1234");
+async fn endpoint_url_replaces_base_url_but_keeps_initialization() -> laravel::Result<()> {
+    let mut config = ConnectionConfig::new("sqlite://missing/native.sqlite").initialize("PRAGMA cache_size = 1234");
     config.write = Some(Endpoint::new("sqlite::memory:"));
-    let connection = manager().connect(config)?.typed::<Sqlite>()?;
-    let row = sqlx::query("PRAGMA cache_size")
-        .fetch_one(&mut *connection.acquire().await?)
-        .await?;
-    assert_eq!(row.try_get::<i64, _>(0)?, 1234);
+    let connection = manager().connect(config)?;
+    assert_eq!(connection.query("PRAGMA cache_size").scalar::<i64>().await?, Some(1234));
     Ok(())
 }
 
@@ -98,33 +96,17 @@ async fn sqlite_urls_accept_journal_mode_synchronous_and_busy_timeout() -> larav
 }
 
 #[tokio::test]
-async fn typed_options_select_their_driver() -> laravel::Result<()> {
-    let manager = manager();
-    let connection = manager.connect(ConnectionConfig::sqlite(SqliteConnectOptions::new().in_memory(true)))?;
-    assert_eq!(connection.driver(), Driver::Sqlite);
-    assert_eq!(connection.query("SELECT 1").scalar::<i64>().await?, Some(1));
-    #[cfg(feature = "database-postgres")]
-    assert!(
-        manager
-            .connect(ConnectionConfig::postgres(Default::default()))?
-            .typed::<Sqlite>()
-            .is_err()
-    );
-    Ok(())
-}
-
-#[tokio::test]
 async fn failed_initialization_never_leases_a_connection() -> laravel::Result<()> {
     let mut config = ConnectionConfig::new("sqlite::memory:").initialize("SELECT * FROM missing_session_table");
     config.acquire_timeout = Duration::from_millis(100).into();
-    let connection = manager().connect(config)?.typed::<Sqlite>()?;
-    assert!(connection.acquire().await.is_err());
+    let connection = manager().connect(config)?;
+    assert!(connection.query("SELECT 1").select().await.is_err());
     Ok(())
 }
 
 #[test]
-fn debug_redacts_native_options_and_initialization() {
-    let config = ConnectionConfig::sqlite(SqliteConnectOptions::new().filename("secret-file"))
+fn debug_redacts_url_credentials_and_initialization() {
+    let config = ConnectionConfig::new("postgres://app:secret-password@localhost/app")
         .initialize("SELECT 'secret-session-value'");
     let debug = format!("{config:?}");
     assert!(!debug.contains("secret"));
@@ -133,8 +115,6 @@ fn debug_redacts_native_options_and_initialization() {
 #[cfg(feature = "database-mysql")]
 #[test]
 fn the_source_tells_mysql_and_mariadb_apart() -> laravel::Result<()> {
-    use sqlx::mysql::MySqlConnectOptions;
-
     let driver = |config: ConnectionConfig| manager().connect(config).map(|connection| connection.driver());
     assert_eq!(
         driver(ConnectionConfig::new("mysql://app@localhost/app"))?,
@@ -144,22 +124,14 @@ fn the_source_tells_mysql_and_mariadb_apart() -> laravel::Result<()> {
         driver(ConnectionConfig::new("mariadb://app@localhost/app"))?,
         Driver::MariaDb
     );
-    assert_eq!(
-        driver(ConnectionConfig::mysql(MySqlConnectOptions::new()))?,
-        Driver::MySql
-    );
-    assert_eq!(
-        driver(ConnectionConfig::mariadb(MySqlConnectOptions::new()))?,
-        Driver::MariaDb
-    );
     Ok(())
 }
 
 #[cfg(feature = "database-mysql")]
 #[tokio::test]
-async fn every_sqlx_url_scheme_selects_its_driver() -> laravel::Result<()> {
+async fn mariadb_url_scheme_selects_its_driver() -> laravel::Result<()> {
     use laravel::Application;
-    use laravel::db::{self, sqlx::MySql};
+    use laravel::db;
 
     let app = Application::configure()
         .replace_env(Env::from_iter([
@@ -170,7 +142,6 @@ async fn every_sqlx_url_scheme_selects_its_driver() -> laravel::Result<()> {
 
     app.scope(async || {
         assert_eq!(db::default_connection()?.driver(), Driver::MariaDb);
-        db::default_connection_for::<MySql>()?;
         Ok(())
     })
     .await

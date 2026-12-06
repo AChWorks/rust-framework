@@ -1295,10 +1295,10 @@ async fn ses_sends_raw_mime_with_every_recipient_in_the_envelope() {
 #[tokio::test]
 async fn queued_and_background_email_waits_for_the_commit_and_rollbacks_discard_it() {
     use laravel::config::database::ConnectionConfig;
-    use laravel::db::{self, sqlx::Sqlite};
+    use laravel::db;
 
     async fn transaction(work: impl AsyncFnOnce() -> laravel::Result<()>, commit: bool) {
-        let result = db::default_connection_for::<Sqlite>()
+        let result = db::default_connection()
             .unwrap()
             .transaction(async |_| {
                 work().await?;

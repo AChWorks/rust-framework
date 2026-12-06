@@ -26,8 +26,7 @@ use super::{
 use crate::Result;
 use crate::db::identifier::TableName;
 use crate::db::{
-    AnyRow, Builder, Condition, Decode, Driver, Expr, FromRow, IntoCondition, IntoExpr, On, Requalify, Selection,
-    Source,
+    Builder, Condition, Decode, Driver, Expr, FromRow, IntoCondition, IntoExpr, On, Requalify, Row, Selection, Source,
 };
 use crate::db::{Direction, SourceKind, col, exists, row_number, sub};
 use crate::error::ErrorInternals as _;
@@ -2150,7 +2149,7 @@ where
         through: Expr,
         aggregate: &Aggregate,
         location: &'static Location<'static>,
-    ) -> Result<HashMap<K, AnyRow>> {
+    ) -> Result<HashMap<K, Row>> {
         let mut rows = HashMap::new();
         let mut owners = on_parents(__query::<P>(), parents).retyped::<()>().called_at(location);
         if let Some(value) = self.correlated_aggregate(&related, &owners.on, &through, aggregate, location)? {
@@ -2489,7 +2488,7 @@ fn alias_query<N>(query: &mut Builder<N>, table_name: &str, expr: &mut Expr) -> 
 }
 
 /// Inserts each row returned by `query` into `rows`, keyed by its `THROUGH` column.
-async fn collect_rows<K: Eq + Hash + Decode>(query: Builder, rows: &mut HashMap<K, AnyRow>) -> Result<()> {
+async fn collect_rows<K: Eq + Hash + Decode>(query: Builder, rows: &mut HashMap<K, Row>) -> Result<()> {
     for row in query.into_query().select().await? {
         rows.insert(row.try_get::<K>(THROUGH)?, row);
     }
@@ -2607,7 +2606,7 @@ fn on_parents<P: Model, N>(query: Builder<N>, parents: &[&mut P]) -> Builder<N> 
 struct Related<K, N, J>(K, N, J);
 
 impl<K: Decode, N: Model, J: JoinItem<N>> FromRow for Related<K, N, J> {
-    fn from_row(row: &AnyRow) -> Result<Self> {
+    fn from_row(row: &Row) -> Result<Self> {
         Ok(Self(row.try_get(THROUGH)?, N::from_row(row)?, J::__decode(row)?))
     }
 

@@ -13,7 +13,7 @@ use crate::str::Str as _;
 /// Each column method returns the new column, so you may chain modifiers onto it.
 ///
 /// ```no_run
-/// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
+/// # async fn example(tx: &mut laravel::db::Transaction<'_>) -> laravel::Result<()> {
 /// use laravel::db::col;
 ///
 /// tx.schema().create("posts", |table| {
@@ -308,7 +308,7 @@ impl Blueprint {
     /// time precision.
     ///
     /// ```no_run
-    /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
+    /// # async fn example(tx: &mut laravel::db::Transaction<'_>) -> laravel::Result<()> {
     /// tx.schema().create("events", |table| {
     ///     table.id();
     ///     table.timestamps().precision(3);
@@ -499,7 +499,7 @@ impl Blueprint {
     /// [`ColumnDefinition::constrained`] instead.
     ///
     /// ```no_run
-    /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
+    /// # async fn example(tx: &mut laravel::db::Transaction<'_>) -> laravel::Result<()> {
     /// tx.schema().create("line_items", |table| {
     ///     table.string("order_number");
     ///     table.integer("line");
@@ -596,7 +596,7 @@ impl Blueprint {
     /// position.
     ///
     /// ```no_run
-    /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
+    /// # async fn example(tx: &mut laravel::db::Transaction<'_>) -> laravel::Result<()> {
     /// tx.schema().alter("users", |table| {
     ///     table.after("password", |table| {
     ///         table.string("address_line1");
@@ -664,7 +664,7 @@ impl Blueprint {
     /// conventional name, and then drop the column.
     ///
     /// ```no_run
-    /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
+    /// # async fn example(tx: &mut laravel::db::Transaction<'_>) -> laravel::Result<()> {
     /// tx.schema().alter("posts", |table| {
     ///     table.drop_constrained_foreign_id("user_id");
     /// }).await?;
@@ -803,7 +803,7 @@ impl ColumnDefinition {
     /// `db::raw!("lower('ABC')")`, becomes an expression default.
     ///
     /// ```no_run
-    /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
+    /// # async fn example(tx: &mut laravel::db::Transaction<'_>) -> laravel::Result<()> {
     /// use laravel::db;
     ///
     /// tx.schema().create("flights", |table| {
@@ -890,7 +890,7 @@ impl ColumnDefinition {
     /// every row, as `binary`, such as 16 bytes for a UUID.
     ///
     /// ```no_run
-    /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
+    /// # async fn example(tx: &mut laravel::db::Transaction<'_>) -> laravel::Result<()> {
     /// tx.schema().create("devices", |table| {
     ///     table.binary("uuid").length(16).fixed();
     /// }).await?;
@@ -954,7 +954,7 @@ impl ColumnDefinition {
     /// databases ignore this setting.
     ///
     /// ```no_run
-    /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
+    /// # async fn example(tx: &mut laravel::db::Transaction<'_>) -> laravel::Result<()> {
     /// tx.schema().alter("users", |table| {
     ///     table.string("nickname").nullable().instant();
     /// }).await?;
@@ -1018,7 +1018,7 @@ impl ColumnDefinition {
     /// should keep. The indexes on the column stay.
     ///
     /// ```no_run
-    /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
+    /// # async fn example(tx: &mut laravel::db::Transaction<'_>) -> laravel::Result<()> {
     /// tx.schema().alter("users", |table| {
     ///     table.string("name").length(50).nullable().change();
     /// }).await?;
@@ -1047,7 +1047,7 @@ impl ColumnDefinition {
     /// Add a foreign key that references the `id` column of `table`.
     ///
     /// ```no_run
-    /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
+    /// # async fn example(tx: &mut laravel::db::Transaction<'_>) -> laravel::Result<()> {
     /// tx.schema().create("posts", |table| {
     ///     table.foreign_id("author_id").nullable().references("users").null_on_delete();
     /// }).await?;
@@ -1245,7 +1245,7 @@ impl IndexDefinition {
     /// this setting.
     ///
     /// ```no_run
-    /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
+    /// # async fn example(tx: &mut laravel::db::Transaction<'_>) -> laravel::Result<()> {
     /// tx.schema().alter("products", |table| {
     ///     table.index("attributes").algorithm("gin");
     /// }).await?;
@@ -1260,11 +1260,11 @@ impl IndexDefinition {
     /// the index builds.
     ///
     /// PostgreSQL can't build an index concurrently inside a transaction, so run the change on a
-    /// connection, such as in a migration that takes `&AnyConnection`. Other databases ignore this
+    /// connection, such as in a migration that takes `&Connection`. Other databases ignore this
     /// setting.
     ///
     /// ```no_run
-    /// # async fn example(db: &laravel::db::AnyConnection) -> laravel::Result<()> {
+    /// # async fn example(db: &laravel::db::Connection) -> laravel::Result<()> {
     /// db.schema().alter("users", |table| {
     ///     table.index("email").online();
     /// }).await?;
@@ -1279,7 +1279,7 @@ impl IndexDefinition {
     /// index may take. Other databases ignore this setting.
     ///
     /// ```no_run
-    /// # async fn example(db: &laravel::db::AnyConnection) -> laravel::Result<()> {
+    /// # async fn example(db: &laravel::db::Connection) -> laravel::Result<()> {
     /// use laravel::db::schema::Lock;
     ///
     /// db.schema().alter("users", |table| {
@@ -1342,7 +1342,7 @@ impl DropColumns {
     /// Other databases ignore this setting.
     ///
     /// ```no_run
-    /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
+    /// # async fn example(tx: &mut laravel::db::Transaction<'_>) -> laravel::Result<()> {
     /// tx.schema().alter("users", |table| {
     ///     table.drop_column("legacy_flags").instant();
     /// }).await?;
@@ -1458,7 +1458,7 @@ impl ForeignKeyDefinition {
     /// Reference `column` instead of `id`.
     ///
     /// ```no_run
-    /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
+    /// # async fn example(tx: &mut laravel::db::Transaction<'_>) -> laravel::Result<()> {
     /// tx.schema().create("posts", |table| {
     ///     table.foreign_uuid("author_uuid").references("users").column("uuid");
     /// }).await?;
@@ -1537,7 +1537,7 @@ impl ForeignKeyDefinition {
     /// MariaDB ignore this setting.
     ///
     /// ```no_run
-    /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
+    /// # async fn example(tx: &mut laravel::db::Transaction<'_>) -> laravel::Result<()> {
     /// tx.schema().alter("employees", |table| {
     ///     table.foreign_id("manager_id").references("employees").initially_deferred();
     /// }).await?;

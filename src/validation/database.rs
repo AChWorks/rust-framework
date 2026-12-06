@@ -6,8 +6,8 @@ use serde_json::Value;
 
 use super::messages::{Message, MessageInternals as _};
 use super::{DatabaseRule, Field, FieldInternals as _, InputValue, Rule, RuleInternals as _};
+use crate::db::AssertSqlSafe;
 use crate::db::identifier::{is_identifier_path, quote};
-use crate::db::sqlx::AssertSqlSafe;
 use crate::db::{self, Condition, Driver, Expr, IntoCondition, IntoExpr, col};
 use crate::error::ErrorInternals as _;
 use crate::http::Request;

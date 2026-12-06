@@ -572,7 +572,7 @@ async fn a_mixed_search_uses_the_postgres_full_text_index(app: Application) -> l
         let plan = db::transaction(async |tx| {
             tx.query("set local enable_seqscan = off").statement().await?;
             let lines: Vec<String> = tx
-                .query(db::sqlx::AssertSqlSafe(format!("explain {mixed_sql}")))
+                .query(db::AssertSqlSafe(format!("explain {mixed_sql}")))
                 .bind(false)
                 .bind(false)
                 .bind(true)

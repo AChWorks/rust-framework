@@ -7,7 +7,7 @@ use std::time::Duration;
 use laravel::Application;
 use laravel::config::Env;
 use laravel::config::database::ConnectionConfig;
-use laravel::db::{self, sqlx::AssertSqlSafe};
+use laravel::db::{self, AssertSqlSafe};
 use laravel::event::Event;
 use laravel::http::Json;
 use laravel::testing::MakesHttpRequests;
@@ -500,36 +500,18 @@ async fn spawned_tasks_fail_to_join_and_background_work_runs_outside() -> larave
 }
 
 #[tokio::test]
-async fn native_access_and_the_outside_transaction_opt_out() -> laravel::Result<()> {
+async fn the_outside_transaction_opt_out() -> laravel::Result<()> {
     let directory = TempDir::new("database-joining-outside");
-    let options = db::sqlx::sqlite::SqliteConnectOptions::new()
-        .filename(directory.join("app.sqlite"))
-        .create_if_missing(true)
-        .busy_timeout(Duration::from_millis(200));
-    let app = application(ConnectionConfig::sqlite(options));
+    let url = format!(
+        "sqlite://{}?mode=rwc&busy_timeout=200",
+        directory.join("app.sqlite").display()
+    );
+    let app = application(ConnectionConfig::new(url));
 
     app.scope(async || {
         create_tables().await?;
-        db::default_connection_for::<db::sqlx::Sqlite>()?
-            .transaction(async |tx| {
-                let native = tx.native().await?;
-                let error = count("sources")
-                    .await
-                    .expect_err("a joined query can't wait for the native guard");
-                assert!(error.to_string().contains("Transaction::native"), "{error}");
-                drop(native);
-
-                db::query!("INSERT INTO sources (id) VALUES (8), (9)").insert().await?;
-                let mut cursor = db::query!("SELECT id FROM sources").cursor();
-                futures_util::TryStreamExt::try_next(&mut cursor).await?;
-                let native = tokio::time::timeout(Duration::from_secs(5), tx.native())
-                    .await
-                    .expect("native access must not wait for a streaming cursor");
-                let error = native.expect_err("a cursor holds the connection");
-                assert!(error.to_string().contains("cursor"), "{error}");
-                drop(cursor);
-                db::query!("DELETE FROM sources").delete().await?;
-
+        db::default_connection()?
+            .transaction(async |_tx| {
                 db::query!("INSERT INTO sources (id) VALUES (1)").insert().await?;
                 let outside = db::default_connection()?.outside_transaction();
                 let rows = outside.query("SELECT COUNT(*) FROM sources").scalar::<i64>().await?;
@@ -538,9 +520,6 @@ async fn native_access_and_the_outside_transaction_opt_out() -> laravel::Result<
                     Some(0),
                     "the opt-out doesn't see the transaction's uncommitted row"
                 );
-                let typed = outside.typed::<db::sqlx::Sqlite>()?;
-                let rows = typed.query("SELECT COUNT(*) FROM sources").scalar::<i64>().await?;
-                assert_eq!(rows, Some(0), "a typed handle keeps the opt-out");
                 assert_eq!(count("sources").await?, 1);
 
                 // SQLite allows one writer, so a write beside the transaction waits for it, and the...
@@ -565,11 +544,11 @@ async fn native_access_and_the_outside_transaction_opt_out() -> laravel::Result<
 #[tokio::test]
 async fn a_sqlite_write_after_another_connection_committed_says_to_retry() -> laravel::Result<()> {
     let directory = TempDir::new("database-joining-snapshot");
-    let options = db::sqlx::sqlite::SqliteConnectOptions::new()
-        .filename(directory.join("app.sqlite"))
-        .create_if_missing(true)
-        .journal_mode(db::sqlx::sqlite::SqliteJournalMode::Wal);
-    let app = application(ConnectionConfig::sqlite(options));
+    let url = format!(
+        "sqlite://{}?mode=rwc&journal_mode=wal",
+        directory.join("app.sqlite").display()
+    );
+    let app = application(ConnectionConfig::new(url));
 
     app.scope(async || {
         create_tables().await?;

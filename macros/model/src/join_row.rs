@@ -205,7 +205,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             const __CREATED_AT: ::core::option::Option<&'static str> = #created_at;
             const __UPDATED_AT: ::core::option::Option<&'static str> = #updated_at;
 
-            fn __from_row(__laravel_row: &::laravel::db::AnyRow) -> ::laravel::Result<Self> {
+            fn __from_row(__laravel_row: &::laravel::db::Row) -> ::laravel::Result<Self> {
                 ::core::result::Result::Ok(Self { #(#decoded),* })
             }
         }

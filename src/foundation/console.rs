@@ -700,7 +700,7 @@ mod tests {
     #[tokio::test]
     async fn server_drains_database_work_before_closing_pools_and_bounds_external_leases() -> crate::Result<()> {
         use crate::config::database::ConnectionConfig;
-        use crate::db::{DatabaseManager, sqlx::Sqlite};
+        use crate::db::{DatabaseError, DatabaseManager};
 
         for held_lease in [false, true] {
             let app = Application::configure()
@@ -715,13 +715,17 @@ mod tests {
                 })
                 .create();
             let manager = app.resolve::<DatabaseManager>().await;
-            let connection = manager.default_connection()?.typed::<Sqlite>()?;
-            let pool = connection.native_pool().await?;
-            let lease = if held_lease { Some(pool.acquire().await?) } else { None };
+            let connection = manager.default_connection()?;
+            let lease = if held_lease {
+                Some(connection.begin().await?)
+            } else {
+                None
+            };
             let entered = Arc::new(Notify::new());
             let release = Arc::new(Notify::new());
             let finished = Arc::new(AtomicUsize::new(0));
             app.scope({
+                let connection = connection.clone();
                 let entered = Arc::clone(&entered);
                 let release = Arc::clone(&release);
                 let finished = Arc::clone(&finished);
@@ -748,19 +752,23 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(5), observer.shared.shutdown.begun())
                 .await
                 .unwrap();
-            assert!(
-                !pool.is_closed(),
+            assert_eq!(
+                connection.query("SELECT 1").scalar::<i64>().await?,
+                Some(1),
                 "in-flight work may still acquire database connections"
             );
             release.notify_one();
             stopped(server).await?;
             assert_eq!(finished.load(Ordering::SeqCst), 1);
-            assert!(pool.is_closed());
+            let after_stop = connection.query("SELECT 1").scalar::<i64>().await.unwrap_err();
+            assert!(matches!(
+                after_stop.downcast_ref::<DatabaseError>(),
+                Some(DatabaseError::PoolClosed)
+            ));
             drop(lease);
             tokio::time::timeout(Duration::from_secs(5), manager.shutdown())
                 .await
                 .unwrap();
-            assert_eq!(pool.size(), 0);
         }
         Ok(())
     }
@@ -769,7 +777,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_command_closes_database_pools_after_its_background_work() -> crate::Result<()> {
         use crate::config::database::ConnectionConfig;
-        use crate::db::{DatabaseManager, sqlx::Sqlite};
+        use crate::db::{DatabaseError, DatabaseManager};
 
         let entered = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
@@ -779,10 +787,7 @@ mod tests {
             let release = Arc::clone(&release);
             let finished = Arc::clone(&finished);
             async move {
-                let connection = crate::resolve::<DatabaseManager>()
-                    .await?
-                    .default_connection()?
-                    .typed::<Sqlite>()?;
+                let connection = crate::resolve::<DatabaseManager>().await?.default_connection()?;
                 let mut tx = connection.begin().await?;
                 entered.notify_one();
                 release.notified().await;
@@ -801,13 +806,7 @@ mod tests {
             config.database.default = "sqlite".into();
         })
         .create();
-        let pool = app
-            .resolve::<DatabaseManager>()
-            .await
-            .default_connection()?
-            .typed::<Sqlite>()?
-            .native_pool()
-            .await?;
+        let connection = app.resolve::<DatabaseManager>().await.default_connection()?;
 
         let finishing = run_and_finish(&app, "work", std::future::pending());
         let ((code, _), ()) = tokio::join!(finishing, async {
@@ -817,8 +816,9 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(5), app.shared.shutdown.begun())
                 .await
                 .unwrap();
-            assert!(
-                !pool.is_closed(),
+            assert_eq!(
+                connection.query("SELECT 1").scalar::<i64>().await.unwrap(),
+                Some(1),
                 "background work may still acquire database connections"
             );
             release.notify_one();
@@ -826,7 +826,11 @@ mod tests {
 
         assert_eq!(code, 0);
         assert_eq!(finished.load(Ordering::SeqCst), 1);
-        assert!(pool.is_closed());
+        let after_stop = connection.query("SELECT 1").scalar::<i64>().await.unwrap_err();
+        assert!(matches!(
+            after_stop.downcast_ref::<DatabaseError>(),
+            Some(DatabaseError::PoolClosed)
+        ));
         Ok(())
     }
 

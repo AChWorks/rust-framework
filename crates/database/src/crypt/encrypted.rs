@@ -11,7 +11,7 @@ use serde::de::DeserializeOwned;
 
 use super::{Encrypter, EncrypterInternals};
 use crate::context::{Context, Internals};
-use crate::db::{AnyRow, Decode, Nullable, Value};
+use crate::db::{Decode, Nullable, Row, Value};
 use crate::model::FillValue;
 
 /// A column that the database stores encrypted with the application's key, such as a user's token
@@ -255,7 +255,7 @@ impl<'a, T> From<&&'a Encrypted<T>> for Value<'a> {
 }
 
 impl<T: Encryptable> Decode for Encrypted<T> {
-    fn decode(row: &AnyRow, index: usize) -> crate::Result<Self> {
+    fn decode(row: &Row, index: usize) -> crate::Result<Self> {
         let payload = String::decode(row, index)?;
         let (value, previous_key) = T::__decrypt(&payload, Context::expect("laravel::crypt::Encrypted").encrypter()?)?;
 

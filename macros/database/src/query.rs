@@ -97,7 +97,7 @@ pub fn expand(input: Input) -> syn::Result<TokenStream> {
         let mut #sql = ::std::string::String::new();
         let mut #empty = false;
         #(#steps)*
-        #query.__finish_template(::laravel::db::sqlx::AssertSqlSafe(#sql), #empty)
+        #query.__finish_template(::laravel::db::AssertSqlSafe(#sql), #empty)
     }})
 }
 
@@ -109,7 +109,7 @@ pub fn expand_raw(input: Expr) -> syn::Result<TokenStream> {
     }) = input
     else {
         return Ok(quote! {
-            ::laravel::db::Raw::__verbatim(::laravel::db::sqlx::SqlSafeStr::into_sql_str(#input))
+            ::laravel::db::Raw::__verbatim(::laravel::db::SqlSafeStr::into_sql_str(#input))
         });
     };
     let raw = Ident::new("__laravel_raw", Span::mixed_site());

@@ -471,7 +471,7 @@ fn postgres_seed_once(seed: impl Fn(ApplicationBuilder) -> ApplicationBuilder) -
             .resolve::<DatabaseManager>()
             .await
             .default_connection()?
-            .query(laravel::db::sqlx::AssertSqlSafe(sql))
+            .query(laravel::db::AssertSqlSafe(sql))
             .statement()
             .await?;
         Ok(())

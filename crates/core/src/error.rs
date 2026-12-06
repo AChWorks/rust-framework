@@ -566,29 +566,9 @@ pub fn display_location(location: &Location<'_>) -> String {
     )
 }
 
-/// An error's message. SQLx ends a PostgreSQL error's message with the line of PostgreSQL's own
-/// source that raised it, which reads as a line of the query, so it's left out.
+/// An error's display message.
 pub fn message(error: &(dyn StdError + 'static)) -> String {
-    let message = error.to_string();
-    #[cfg(feature = "database-postgres")]
-    {
-        use sqlx::{self, error::DatabaseError, postgres::PgDatabaseError};
-
-        // A SQLx error's source is its boxed database error...
-        let database = error
-            .downcast_ref::<sqlx::Error>()
-            .and_then(sqlx::Error::as_database_error)
-            .or_else(|| error.downcast_ref::<Box<dyn DatabaseError>>().map(|error| &**error));
-        if let Some(line) = database
-            .and_then(|error| error.try_downcast_ref::<PgDatabaseError>())
-            .and_then(PgDatabaseError::line)
-            && let Some(message) = message.strip_suffix(&format!(" at line {line}"))
-        {
-            return message.to_owned();
-        }
-    }
-
-    message
+    error.to_string()
 }
 
 /// Errors' messages joined with `: `. A cause whose message is the last part of the text already,

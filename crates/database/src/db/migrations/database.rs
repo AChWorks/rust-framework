@@ -1,17 +1,14 @@
 //! Drops every table and view in a database, for `migrate:fresh`.
 
 use crate::Result;
-#[cfg(any(feature = "database-mysql", feature = "database-sqlite"))]
-use crate::db::sqlx;
-use crate::db::sqlx::AssertSqlSafe;
-use crate::db::{AnyConnection, Driver};
+use crate::db::{AssertSqlSafe, Connection, Driver};
 
 /// Drop every view and table in the connection's database, including those no migration created.
 /// Foreign keys between the tables don't stop the drop. On PostgreSQL, also drop materialized
 /// views, foreign tables, functions, procedures, aggregates, types, domains, and sequences in the
 /// schemas on the search path, except those an extension owns, so a schema dump can create them
 /// again.
-pub async fn drop_all(connection: &AnyConnection) -> Result<()> {
+pub async fn drop_all(connection: &Connection) -> Result<()> {
     match connection.driver() {
         Driver::Postgres => drop_postgres(connection).await,
         #[cfg(feature = "database-mysql")]
@@ -26,7 +23,7 @@ pub async fn drop_all(connection: &AnyConnection) -> Result<()> {
     }
 }
 
-async fn drop_postgres(connection: &AnyConnection) -> Result<()> {
+async fn drop_postgres(connection: &Connection) -> Result<()> {
     let rows = connection
         .query(POSTGRES_OBJECTS)
         .use_write_connection()
@@ -44,7 +41,7 @@ async fn drop_postgres(connection: &AnyConnection) -> Result<()> {
 }
 
 #[cfg(feature = "database-mysql")]
-async fn drop_mysql(connection: &AnyConnection) -> Result<()> {
+async fn drop_mysql(connection: &Connection) -> Result<()> {
     let (views, tables) = objects(connection).await?;
     let mut statements = Vec::new();
     if !views.is_empty() {
@@ -57,63 +54,60 @@ async fn drop_mysql(connection: &AnyConnection) -> Result<()> {
         return Ok(());
     }
 
-    // Foreign key checks are a session setting, so they're turned off and back on with the drop...
+    // Foreign key checks are a session setting, so they're turned off and back on with the drop
     // on one physical connection...
-    let mut native = connection.typed::<sqlx::MySql>()?.acquire().await?;
-    let dropped = sqlx::raw_sql(AssertSqlSafe(format!(
-        "SET FOREIGN_KEY_CHECKS = 0; {}",
-        statements.join("; ")
-    )))
-    .execute(&mut *native)
-    .await;
-    let restored = sqlx::raw_sql("SET FOREIGN_KEY_CHECKS = 1").execute(&mut *native).await;
+    let mut lease = connection.lease().await?;
+    let sql = format!("SET FOREIGN_KEY_CHECKS = 0; {}", statements.join("; "));
+    let dropped = lease.execute_simple(&sql).await;
+    let restored = lease.execute_simple("SET FOREIGN_KEY_CHECKS = 1").await;
+    if dropped.is_ok() && restored.is_ok() {
+        lease.mark_clean();
+    }
     dropped?;
     restored?;
     Ok(())
 }
 
 #[cfg(feature = "database-sqlite")]
-async fn drop_sqlite(connection: &AnyConnection) -> Result<()> {
+async fn drop_sqlite(connection: &Connection) -> Result<()> {
     let (views, tables) = objects(connection).await?;
     if views.is_empty() && tables.is_empty() {
         return Ok(());
     }
 
-    // SQLite ignores `PRAGMA foreign_keys` inside a transaction, so this runs on one physical...
-    // connection outside any, and restores the setting it found. It drops one object per...
-    // statement...
-    let mut native = connection.typed::<sqlx::Sqlite>()?.acquire().await?;
-    let enforced: bool = sqlx::query_scalar("PRAGMA foreign_keys")
-        .fetch_one(&mut *native)
-        .await?;
-    sqlx::raw_sql("PRAGMA foreign_keys = OFF").execute(&mut *native).await?;
+    // SQLite ignores `PRAGMA foreign_keys` inside a transaction, so this runs on one physical
+    // connection outside any, and restores the setting it found. It drops one object per statement...
+    let mut lease = connection.lease().await?;
+    let row = lease
+        .query_one("PRAGMA foreign_keys", &[], 6, false, false)
+        .await?
+        .ok_or_else(|| crate::error::fail("failed to read SQLite foreign_keys setting"))?;
+    let enforced = crate::db::Row(row).try_get::<i64>(0)? != 0;
+    lease.execute_simple("PRAGMA foreign_keys = OFF").await?;
     let drops = views
         .iter()
         .map(|view| format!("DROP VIEW {view}"))
         .chain(tables.iter().map(|table| format!("DROP TABLE {table}")));
     let mut dropped = Ok(());
     for statement in drops {
-        dropped = sqlx::raw_sql(AssertSqlSafe(statement))
-            .execute(&mut *native)
-            .await
-            .map(drop);
+        dropped = lease.execute_simple(&statement).await.map(drop);
         if dropped.is_err() {
             break;
         }
     }
-    if enforced {
-        sqlx::raw_sql("PRAGMA foreign_keys = ON").execute(&mut *native).await?;
+    let restored = if enforced {
+        lease.execute_simple("PRAGMA foreign_keys = ON").await.map(drop)
+    } else {
+        Ok(())
+    };
+    if dropped.is_ok() && restored.is_ok() {
+        lease.mark_clean();
     }
+    restored?;
     dropped?;
     Ok(())
 }
 
-/// `DROP ... CASCADE` statements for every relation, routine, domain, type, and standalone
-/// sequence in the schemas on the search path that no extension owns (such as PostGIS's
-/// `geometry_columns` view and `spatial_ref_sys` table). Relations drop before routines, and
-/// routines before domains, since a domain's check can call one. Sequences that a table owns are
-/// left out, because dropping the table drops them. Each statement says `IF EXISTS`, because
-/// dropping an earlier object with `CASCADE` can drop a later one.
 const POSTGRES_OBJECTS: &str = "\
     SELECT statement || ' CASCADE' AS statement FROM ( \
         SELECT CASE c.relkind WHEN 'm' THEN 1 WHEN 'v' THEN 2 WHEN 'r' THEN 3 WHEN 'p' THEN 3 ELSE 4 END AS rank, \
@@ -149,10 +143,8 @@ const POSTGRES_OBJECTS: &str = "\
             AND (d.deptype = 'e' OR (d.deptype IN ('a', 'i') AND d.refclassid = 'pg_class'::regclass))) \
     ) objects ORDER BY rank, statement";
 
-/// The connection's views and tables, as quoted identifiers. On SQLite, a virtual table but not
-/// its shadow tables, which SQLite drops with it.
 #[cfg(any(feature = "database-mysql", feature = "database-sqlite"))]
-async fn objects(connection: &AnyConnection) -> Result<(Vec<String>, Vec<String>)> {
+async fn objects(connection: &Connection) -> Result<(Vec<String>, Vec<String>)> {
     let sql = match connection.driver() {
         Driver::Postgres => unreachable!("PostgreSQL drops through `drop_postgres`"),
         Driver::MySql | Driver::MariaDb => {

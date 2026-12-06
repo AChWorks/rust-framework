@@ -19,7 +19,7 @@ use super::update::UpdateBuilder;
 use super::write::{Assignments, Columns, FillValue};
 use super::{Column, ColumnsOf, Creates, Entries, Field, Fill, ForeignKey, KeySource, Model, ModelKey, Timestamps};
 use crate::Result;
-use crate::db::{AnyConnection, AnyRow, Builder, Expr, IntoExpr, On, RowReader, Values};
+use crate::db::{Builder, Connection, Expr, IntoExpr, On, Row, RowReader, Values};
 use crate::error::ErrorInternals as _;
 
 /// The values of a row to insert, and the work to run around the insert.
@@ -306,7 +306,7 @@ impl<M: Model> CreateBuilder<M> {
     }
 
     /// Returns the connection the create inserts on.
-    pub(super) fn connection(&self) -> Result<AnyConnection> {
+    pub(super) fn connection(&self) -> Result<Connection> {
         self.on.connection()
     }
 
@@ -491,7 +491,7 @@ impl<M: Model> IntoFuture for CreateBuilder<M> {
 
 /// Runs `work` in a transaction on `connection`. The function names no model, so it compiles once
 /// for every model.
-async fn in_transaction(connection: AnyConnection, work: BoxFuture<'_, Result<()>>) -> Result<()> {
+async fn in_transaction(connection: Connection, work: BoxFuture<'_, Result<()>>) -> Result<()> {
     connection.transaction(async move |_| work.await).await
 }
 
@@ -849,7 +849,7 @@ async fn insert_row(
     key: Expr,
     model: &'static str,
     location: &'static Location<'static>,
-) -> Result<(AnyRow, RowReader)> {
+) -> Result<(Row, RowReader)> {
     if rows.on.connection()?.driver().returns_inserted_rows() {
         return rows.insert_returning(&values).await;
     }

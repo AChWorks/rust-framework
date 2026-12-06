@@ -1,29 +1,29 @@
 use laravel::config::database::{ConnectionConfig, Database};
 use laravel::db::schema::{Blueprint, Change, Lock, ReferentialAction, TypeKind};
-use laravel::db::{self, AnyConnection, DatabaseManager, Driver, col, values};
+use laravel::db::{self, Connection, DatabaseManager, Driver, col, values};
 
-fn connect(url: &str) -> AnyConnection {
+fn connect(url: &str) -> Connection {
     DatabaseManager::new(&Database::default(), "/tmp")
         .connect(ConnectionConfig::new(url))
         .unwrap()
 }
 
-fn sqlite() -> AnyConnection {
+fn sqlite() -> Connection {
     connect("sqlite::memory:")
 }
 
 #[cfg(feature = "database-postgres")]
-fn postgres() -> AnyConnection {
+fn postgres() -> Connection {
     connect("postgres://localhost/laravel")
 }
 
 #[cfg(feature = "database-mysql")]
-fn mysql() -> AnyConnection {
+fn mysql() -> Connection {
     connect("mysql://localhost/laravel")
 }
 
 #[cfg(feature = "database-mysql")]
-fn mariadb() -> AnyConnection {
+fn mariadb() -> Connection {
     connect("mariadb://localhost/laravel")
 }
 
@@ -121,7 +121,7 @@ fn creating_a_table_compiles_for_mysql_and_mariadb() {
 #[cfg(feature = "database-mysql")]
 #[test]
 fn mysql_options_apply_to_created_tables() {
-    let change = |db: AnyConnection| {
+    let change = |db: Connection| {
         sql(&db.schema().create("events", |table| {
             table.id();
             table.json("payload").default(db::raw!("json_object()"));
@@ -617,7 +617,7 @@ fn sqlite_has_no_vectors() {
 
 #[test]
 fn tables_drop_and_rename() {
-    let changes = |db: AnyConnection| {
+    let changes = |db: Connection| {
         [
             sql(&db.schema().drop("flights")),
             sql(&db.schema().drop_if_exists("analytics.flights")),
@@ -726,7 +726,7 @@ fn mysql_comments_and_mariadb_expressions_reject_backslashes() {
 
 /// Create, change, inspect, and drop tables on a real database. The tables start with `sb_`, and
 /// the contract drops them first, so it can run again on the same database.
-async fn execution_contract(db: AnyConnection) -> laravel::Result<()> {
+async fn execution_contract(db: Connection) -> laravel::Result<()> {
     let driver = db.driver();
     for table in ["sb_comments", "sb_articles", "sb_posts", "sb_users"] {
         db.schema().drop_if_exists(table).await?;
@@ -1147,7 +1147,7 @@ async fn execution_contract(db: AnyConnection) -> laravel::Result<()> {
 }
 
 /// Changes in a transaction roll back with it on PostgreSQL and SQLite.
-async fn transaction_contract(db: AnyConnection) -> laravel::Result<()> {
+async fn transaction_contract(db: Connection) -> laravel::Result<()> {
     db.schema().drop_if_exists("sb_tags").await?;
     let failed = db
         .transaction(async |tx| {
@@ -1491,7 +1491,7 @@ async fn ulid_lookups_use_the_columns_index_on_postgres() -> laravel::Result<()>
 
 /// Each column type reads back as its Rust type on every database. Timestamps read as both
 /// `Timestamp` and `DateTime`, whether or not the column stores a time zone.
-async fn column_values_round_trip(db: AnyConnection) -> laravel::Result<()> {
+async fn column_values_round_trip(db: Connection) -> laravel::Result<()> {
     use laravel::numeric::Decimal;
     use laravel::time::Timestamp;
     use laravel::time::civil::DateTime;

@@ -82,9 +82,9 @@ async fn make_migration_creates_a_timestamped_migration_without_replacing_one() 
         .create();
     app.travel_to("2026-10-27T14:30:05Z".parse::<Timestamp>()?);
     let path = "database/migrations/2026_10_27_143005_create_posts_table.rs";
-    let migration = r#"use laravel::db::AnyTransaction;
+    let migration = r#"use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("posts", |table| {
             table.id();
@@ -116,9 +116,9 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
 
 #[tokio::test]
 async fn make_migration_guesses_the_table_from_the_name_unless_an_option_names_it() -> laravel::Result<()> {
-    const CREATE_POSTS: &str = r#"use laravel::db::AnyTransaction;
+    const CREATE_POSTS: &str = r#"use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("posts", |table| {
             table.id();
@@ -127,15 +127,15 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
         .await
 }
 "#;
-    const ALTER_POSTS: &str = r#"use laravel::db::AnyTransaction;
+    const ALTER_POSTS: &str = r#"use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema().alter("posts", |_table| {}).await
 }
 "#;
-    const BLANK: &str = "use laravel::db::AnyTransaction;
+    const BLANK: &str = "use laravel::db::Transaction;
 
-pub async fn migrate(_tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(_tx: &mut Transaction<'_>) -> laravel::Result<()> {
     Ok(())
 }
 ";
@@ -512,16 +512,13 @@ fn on_server(connection: &'static str, url: &str) -> Application {
 #[tokio::test]
 #[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
 async fn postgres_migrate_offers_to_create_a_missing_database_and_fresh_drops_its_tables() -> laravel::Result<()> {
-    use laravel::db::sqlx::Postgres;
-
     let url = std::env::var("LARAVEL_TEST_POSTGRES_URL")?;
     let (missing, name) = missing_database(&url, "laravel_missing");
     let app = on_server("postgres", &missing);
     let observer = app
         .resolve::<DatabaseManager>()
         .await
-        .connect(ConnectionConfig::new(url))?
-        .typed::<Postgres>()?;
+        .connect(ConnectionConfig::new(url))?;
     let exists = async || {
         observer
             .query("SELECT COUNT(*) FROM pg_database WHERE datname = $1")
@@ -530,7 +527,7 @@ async fn postgres_migrate_offers_to_create_a_missing_database_and_fresh_drops_it
             .await
     };
     observer
-        .query(laravel::db::sqlx::AssertSqlSafe(format!(
+        .query(laravel::db::AssertSqlSafe(format!(
             "DROP DATABASE IF EXISTS {name} WITH (FORCE)"
         )))
         .statement()
@@ -583,9 +580,7 @@ async fn postgres_migrate_offers_to_create_a_missing_database_and_fresh_drops_it
 
     connection.close().await;
     observer
-        .query(laravel::db::sqlx::AssertSqlSafe(format!(
-            "DROP DATABASE {name} WITH (FORCE)"
-        )))
+        .query(laravel::db::AssertSqlSafe(format!("DROP DATABASE {name} WITH (FORCE)")))
         .statement()
         .await?;
     assert_eq!(tables, Some("migrations,users".to_owned()));
@@ -605,7 +600,7 @@ async fn postgres_fresh_keeps_extension_objects_and_drops_user_objects() -> lara
         .await
         .connect(ConnectionConfig::new(url))?;
     observer
-        .query(laravel::db::sqlx::AssertSqlSafe(format!(
+        .query(laravel::db::AssertSqlSafe(format!(
             "DROP DATABASE IF EXISTS {name} WITH (FORCE)"
         )))
         .statement()
@@ -652,9 +647,7 @@ async fn postgres_fresh_keeps_extension_objects_and_drops_user_objects() -> lara
 
     connection.close().await;
     observer
-        .query(laravel::db::sqlx::AssertSqlSafe(format!(
-            "DROP DATABASE {name} WITH (FORCE)"
-        )))
+        .query(laravel::db::AssertSqlSafe(format!("DROP DATABASE {name} WITH (FORCE)")))
         .statement()
         .await?;
     first.assert_successful();
@@ -668,20 +661,15 @@ async fn postgres_fresh_keeps_extension_objects_and_drops_user_objects() -> lara
 #[tokio::test]
 #[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable database"]
 async fn mysql_migrate_force_creates_a_missing_database_and_fresh_drops_its_tables() -> laravel::Result<()> {
-    use laravel::db::sqlx::MySql;
-
     let url = std::env::var("LARAVEL_TEST_MYSQL_URL")?;
     let (missing, name) = missing_database(&url, "laravel_missing");
     let app = on_server("mysql", &missing);
     let observer = app
         .resolve::<DatabaseManager>()
         .await
-        .connect(ConnectionConfig::new(url))?
-        .typed::<MySql>()?;
+        .connect(ConnectionConfig::new(url))?;
     observer
-        .query(laravel::db::sqlx::AssertSqlSafe(format!(
-            "DROP DATABASE IF EXISTS `{name}`"
-        )))
+        .query(laravel::db::AssertSqlSafe(format!("DROP DATABASE IF EXISTS `{name}`")))
         .statement()
         .await?;
 
@@ -721,7 +709,7 @@ async fn mysql_migrate_force_creates_a_missing_database_and_fresh_drops_its_tabl
 
     connection.close().await;
     observer
-        .query(laravel::db::sqlx::AssertSqlSafe(format!("DROP DATABASE `{name}`")))
+        .query(laravel::db::AssertSqlSafe(format!("DROP DATABASE `{name}`")))
         .statement()
         .await?;
     assert_eq!(tables, Some("migrations,users".to_owned()));

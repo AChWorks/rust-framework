@@ -7,9 +7,9 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::Application;
+use crate::db::AssertSqlSafe;
 use crate::db::identifier::{is_identifier_path, quote};
-use crate::db::sqlx::AssertSqlSafe;
-use crate::db::{AnyConnection, DatabaseManager, Driver};
+use crate::db::{Connection, DatabaseManager, Driver};
 use crate::model::Model;
 use crate::numeric::Decimal;
 
@@ -280,7 +280,7 @@ impl DatabaseAssertion {
         }
     }
 
-    async fn count(&self, connection: &AnyConnection) -> u64 {
+    async fn count(&self, connection: &Connection) -> u64 {
         connection
             .table(self.table.as_str())
             .use_write_connection()
@@ -289,7 +289,7 @@ impl DatabaseAssertion {
             .unwrap_or_else(|error| self.unreadable(&error))
     }
 
-    async fn rows(&self, connection: &AnyConnection, columns: &Map<String, Value>) -> Vec<Row> {
+    async fn rows(&self, connection: &Connection, columns: &Map<String, Value>) -> Vec<Row> {
         // The builder can't cast a column to text, so this select stays SQL...
         let driver = connection.driver();
         let text = match driver {

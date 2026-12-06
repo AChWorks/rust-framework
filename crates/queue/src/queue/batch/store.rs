@@ -4,7 +4,7 @@ use uuid::Uuid;
 use super::{Batch, BatchId, BatchInternals as _, BatchSpec, Created, Ended, Options, Reached};
 use crate::Result;
 use crate::clock::system_timestamp;
-use crate::db::{AnyConnection, Builder, Values, col, values};
+use crate::db::{Builder, Connection, Values, col, values};
 use crate::queue::{JobId, QueueManager, database};
 
 /// How many jobs' rows one statement inserts or updates, within every database's limit on
@@ -19,7 +19,7 @@ pub(crate) enum Prune {
 }
 
 pub(crate) struct Store {
-    connection: AnyConnection,
+    connection: Connection,
     table: String,
     jobs_table: String,
 }

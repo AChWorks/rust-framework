@@ -332,7 +332,7 @@ async fn transforms_apply_in_parse_middleware_json_and_query() {
 #[tokio::test]
 async fn unique_and_exists_query_the_database_with_transformed_values() {
     use laravel::config::database::ConnectionConfig;
-    use laravel::db::{self, sqlx::AssertSqlSafe};
+    use laravel::db::{self, AssertSqlSafe};
 
     #[laravel::input]
     #[validate(anyone)]

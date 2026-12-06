@@ -20,7 +20,7 @@ pub(crate) fn expand_json(input: DeriveInput) -> TokenStream {
             #(#predicates,)*
             for<'__decode> #name #types: ::laravel::db::__DeserializeOwned,
         {
-            fn decode(__laravel_row: &::laravel::db::AnyRow, __laravel_index: usize) -> ::laravel::Result<Self> {
+            fn decode(__laravel_row: &::laravel::db::Row, __laravel_index: usize) -> ::laravel::Result<Self> {
                 <::laravel::db::Json<Self> as ::laravel::db::Decode>::decode(__laravel_row, __laravel_index).map(|__laravel_json| __laravel_json.0)
             }
         }
@@ -101,7 +101,7 @@ pub(crate) fn expand_enum(input: DeriveInput) -> syn::Result<TokenStream> {
     let (implementation, types, constraints) = input.generics.split_for_impl();
     let decode = quote! {
         impl #implementation ::laravel::db::Decode for #name #types #constraints {
-            fn decode(__laravel_row: &::laravel::db::AnyRow, __laravel_index: usize) -> ::laravel::Result<Self> {
+            fn decode(__laravel_row: &::laravel::db::Row, __laravel_index: usize) -> ::laravel::Result<Self> {
                 ::laravel::db::__decode_enum(__laravel_row, __laravel_index)
             }
         }
@@ -181,7 +181,7 @@ pub(crate) fn expand_newtype(input: DeriveInput) -> syn::Result<TokenStream> {
             }
         }
         impl ::laravel::db::Decode for #name {
-            fn decode(__laravel_row: &::laravel::db::AnyRow, __laravel_index: usize) -> ::laravel::Result<Self> {
+            fn decode(__laravel_row: &::laravel::db::Row, __laravel_index: usize) -> ::laravel::Result<Self> {
                 <#inner as ::laravel::db::Decode>::decode(__laravel_row, __laravel_index).map(#construct)
             }
         }

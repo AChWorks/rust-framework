@@ -121,9 +121,9 @@ impl Stub {
         };
 
         format!(
-            "use laravel::db::AnyTransaction;
+            "use laravel::db::Transaction;
 
-pub async fn migrate({parameter}: &mut AnyTransaction<'_>) -> laravel::Result<()> {{
+pub async fn migrate({parameter}: &mut Transaction<'_>) -> laravel::Result<()> {{
 {body}
 }}
 "
@@ -506,7 +506,7 @@ fn migrator<'m>(manager: &DatabaseManager, database: Option<&str>, migrations: &
 }
 
 /// The `--database` connection, or the default one.
-fn connection(manager: &DatabaseManager, database: Option<&str>) -> Result<crate::db::AnyConnection> {
+fn connection(manager: &DatabaseManager, database: Option<&str>) -> Result<crate::db::Connection> {
     match database {
         Some(name) => manager.connection(name),
         None => manager.default_connection(),

@@ -189,7 +189,7 @@ pub(crate) async fn application(url: String, default: &'static str) -> Applicati
         let connection = db::default_connection()?;
         for table in ["job_batch_jobs", "job_batches", "failed_jobs", "jobs"] {
             connection
-                .query(db::sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
+                .query(db::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
                 .statement()
                 .await?;
         }
@@ -245,7 +245,7 @@ async fn find(app: &Application, id: BatchId) -> queue::Batch {
 async fn counts(app: &Application, id: BatchId) -> (i64, i64, i64) {
     app.scope(async || {
         let row = db::default_connection()?
-            .query(db::sqlx::AssertSqlSafe(format!(
+            .query(db::AssertSqlSafe(format!(
                 "SELECT total_jobs, pending_jobs, failed_jobs FROM job_batches WHERE id = '{id}'"
             )))
             .select_one()
@@ -1030,7 +1030,7 @@ async fn batches_in_chains_run_on_their_chains_connection_and_queue_unless_overr
             connection.query(sql).statement().await?;
         }
         connection
-            .query(db::sqlx::AssertSqlSafe(
+            .query(db::AssertSqlSafe(
                 create_table(driver).replace("TABLE jobs", "TABLE secondary_jobs"),
             ))
             .statement()
@@ -1292,7 +1292,7 @@ async fn prune_batches_deletes_old_batches_with_their_jobs() {
 async fn statement(app: &Application, sql: &str) {
     app.scope(async || {
         db::default_connection()?
-            .query(db::sqlx::AssertSqlSafe(sql.to_owned()))
+            .query(db::AssertSqlSafe(sql.to_owned()))
             .statement()
             .await
     })
