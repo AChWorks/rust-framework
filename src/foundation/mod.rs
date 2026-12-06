@@ -106,6 +106,7 @@ pub fn host() -> Option<Host> {
 pub struct Application {
     router: axum::Router,
     shared: Arc<App>,
+    boot: Arc<Boot>,
     providers: Providers,
     /// The layers that [`init_logging`](Self::init_logging) installs, until it takes them.
     log_layers: Arc<Mutex<Option<LogLayers>>>,
@@ -143,7 +144,7 @@ impl Application {
     /// or when the default cache store isn't defined after every provider and `booted` callback has
     /// run.
     pub async fn boot(&self) -> Result<()> {
-        self.shared.part::<Boot>().run().await
+        self.boot.run().await
     }
 
     /// Run work inside the application, the way the application runs a request.
@@ -1214,7 +1215,6 @@ fn assemble(
     let shared = Arc::new_cyclic(|shared| {
         parts.insert(commands);
         parts.insert(table);
-        parts.insert(Boot::new(Weak::clone(shared), providers, booted));
         parts.insert(views);
         parts.insert_shared(assets);
         parts.insert(head);
@@ -1276,8 +1276,12 @@ fn assemble(
         Some(chain) => (axum::Router::new().fallback_service(router), Some(chain)),
         None => (global.apply_to_router(router), None),
     };
+    // The boot future holds an application context while it waits. Its owners must be
+    // outside that context so dropping the application and router drops an unfinished boot.
+    let boot = Arc::new(Boot::new(Arc::clone(&shared), providers, booted));
     let kernel = Kernel {
         app: Arc::clone(&shared),
+        boot: Arc::clone(&boot),
         proxies: middleware.proxies.on_laravel_cloud(shared.config.app.laravel_cloud),
         health: health_path,
     };
@@ -1286,6 +1290,7 @@ fn assemble(
     Ok(Application {
         router,
         shared,
+        boot,
         providers: application_providers,
         log_layers: Arc::new(Mutex::new(Some(log_layers))),
         dotenv,

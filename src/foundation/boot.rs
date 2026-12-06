@@ -1,7 +1,7 @@
 use crate::cache::CacheManagerInternals as _;
 use std::fmt;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Weak};
 
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared};
@@ -18,14 +18,14 @@ pub type Booted = Box<dyn FnOnce(Container) -> BoxFuture<'static, Result<()>> + 
 pub struct Boot {
     /// Set to `true` once boot succeeds so hot paths skip cloning and polling `Shared`.
     ready: Arc<AtomicBool>,
-    /// The one boot, which every caller awaits. `Boot` keeps the future
-    /// instead of the first caller owning it, so a caller that stops waiting,
-    /// such as on a timeout, doesn't cancel the boot. The next caller resumes it.
+    /// The one boot, which every caller awaits. The application and its router
+    /// keep this future so another caller can resume an unfinished boot.
+    /// The context the future holds must not own this `Boot` in return.
     boot: Shared<BoxFuture<'static, Result<()>>>,
 }
 
 impl Boot {
-    pub(crate) fn new(app: Weak<context::App>, providers: Providers, booted: Vec<Booted>) -> Self {
+    pub(crate) fn new(app: Arc<context::App>, providers: Providers, booted: Vec<Booted>) -> Self {
         let ready = Arc::new(AtomicBool::new(false));
         let ready_flag = Arc::clone(&ready);
         let boot = panic::catch(boot(app, providers, booted).map(Ok)).map(move |caught| {
@@ -54,10 +54,7 @@ impl Boot {
     }
 }
 
-async fn boot(app: Weak<context::App>, providers: Providers, booted: Vec<Booted>) -> Result<()> {
-    let app = app
-        .upgrade()
-        .ok_or_else(|| crate::error::fail("the application was dropped before it booted"))?;
+async fn boot(app: Arc<context::App>, providers: Providers, booted: Vec<Booted>) -> Result<()> {
     let container = app.services.container();
 
     Context::new(app, None)

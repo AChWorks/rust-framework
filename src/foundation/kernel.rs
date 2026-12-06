@@ -16,6 +16,7 @@ use http_body::{Body as HttpBody, Frame, SizeHint};
 use tower::Service;
 use tracing::{Instrument, Span};
 
+use super::Boot;
 use super::telemetry::REQUEST_TARGET;
 use crate::context::{App, Context, InContext, Internals, RequestState};
 use crate::errors::{Handled, ResponseBoundary};
@@ -27,6 +28,7 @@ use crate::session::Flash;
 
 pub(super) struct Kernel {
     pub(super) app: Arc<App>,
+    pub(super) boot: Arc<Boot>,
     pub(super) proxies: TrustProxies,
     pub(super) health: Option<String>,
 }
@@ -40,7 +42,7 @@ pub(super) fn wrap(
     global_chain: Option<ChainLayer>,
 ) -> axum::Router {
     let kernel = Arc::new(kernel);
-    let boot = BootLayer(Arc::clone(&kernel.app));
+    let boot = BootLayer(Arc::clone(&kernel.boot));
 
     router.layer(
         tower::ServiceBuilder::new()
@@ -125,14 +127,14 @@ where
 /// Ensures the application has booted before forwarding requests. Once booted, forwards directly
 /// to the inner service with a single atomic load and no boxed future.
 #[derive(Clone)]
-struct BootLayer(Arc<App>);
+struct BootLayer(Arc<Boot>);
 
 impl<S> tower::Layer<S> for BootLayer {
     type Service = BootService<S>;
 
     fn layer(&self, inner: S) -> Self::Service {
         BootService {
-            app: Arc::clone(&self.0),
+            boot: Arc::clone(&self.0),
             inner,
         }
     }
@@ -140,7 +142,7 @@ impl<S> tower::Layer<S> for BootLayer {
 
 #[derive(Clone)]
 struct BootService<S> {
-    app: Arc<App>,
+    boot: Arc<Boot>,
     inner: S,
 }
 
@@ -178,15 +180,15 @@ where
     }
 
     fn call(&mut self, request: axum::extract::Request) -> Self::Future {
-        if self.app.part::<super::Boot>().is_ready() {
+        if self.boot.is_ready() {
             return BootFuture::Ready(self.inner.call(request));
         }
 
-        let app = Arc::clone(&self.app);
+        let boot = Arc::clone(&self.boot);
         let ready = self.inner.clone();
         let inner = std::mem::replace(&mut self.inner, ready);
         BootFuture::Booting(Box::pin(async move {
-            match app.part::<super::Boot>().run().await {
+            match boot.run().await {
                 Ok(()) => Ok(call_next(inner, request).await),
                 Err(error) => Ok(error.into_response()),
             }
@@ -382,7 +384,7 @@ where
 
         if is_health_check
             && !log_request
-            && self.kernel.app.part::<super::Boot>().is_ready()
+            && self.kernel.boot.is_ready()
             && request.extensions().get::<RecordRoot>().is_none()
         {
             let mut response = Html(HEALTHY).into_response();
@@ -549,7 +551,7 @@ async fn handle_special(
     });
 
     let response = if is_health_check {
-        health(&kernel.app).await
+        health(&kernel.boot).await
     } else {
         crate::view::reload::stream(&context).map(|body| InContext::wrap(body, context.clone(), span.clone()))
     };
@@ -858,8 +860,8 @@ async fn trim_trailing_slashes(request: &mut axum::extract::Request, config: &cr
     }
 }
 
-async fn health(app: &App) -> Response {
-    match app.part::<super::Boot>().run().await {
+async fn health(boot: &Boot) -> Response {
+    match boot.run().await {
         Ok(()) => Html(HEALTHY).into_response(),
         Err(error) => {
             crate::foundation::telemetry::logging(
