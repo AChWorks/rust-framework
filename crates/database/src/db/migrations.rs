@@ -118,9 +118,15 @@ impl Migrations {
             ))
         }
     }
+}
 
-    #[doc(hidden)]
-    pub fn by_name(&self) -> BTreeMap<&'static str, &Migration> {
+/// Framework-only operations on [`Migrations`], unexported by `laravel`.
+pub trait MigrationsInternals {
+    fn by_name(&self) -> BTreeMap<&'static str, &Migration>;
+}
+
+impl MigrationsInternals for Migrations {
+    fn by_name(&self) -> BTreeMap<&'static str, &Migration> {
         self.migrations
             .iter()
             .map(|migration| (migration.name, migration))

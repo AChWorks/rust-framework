@@ -11,8 +11,9 @@ use std::process::Stdio;
 use tokio::io::AsyncWriteExt as _;
 
 use crate::Result;
+use crate::db::backend::Sealed as _;
 use crate::db::sqlx::{self, ConnectOptions as _};
-use crate::db::{AnyConnection, Backend as _, Driver};
+use crate::db::{AnyConnection, Driver};
 
 /// The schema dumps compiled into the application, one per connection, built by
 /// [`schema!`](crate::db::schema!).
@@ -265,8 +266,8 @@ pub async fn load(connection: &AnyConnection, dump: &SchemaFile) -> Result<()> {
                 let options = ["--no-owner", "--no-acl", "--clean", "--if-exists"];
                 client.run("pg_restore", &options, stdin).await?;
             }
-            // The load replaced tables that pooled connections may have prepared statements for,
-            // and PostgreSQL refuses a prepared statement whose table changed shape.
+            // The load replaced tables that pooled connections may have prepared statements for...
+            // and PostgreSQL refuses a prepared statement whose table changed shape...
             connection.disconnect();
         }
         #[cfg(feature = "database-mysql")]
@@ -381,7 +382,7 @@ impl Client {
             .get_database()
             .ok_or_else(|| crate::error::fail("the database connection doesn't name a database to dump or load"))?;
 
-        // An option file's double-quoted values unescape `\\` and `\"`, and keep `#` literally.
+        // An option file's double-quoted values unescape `\\` and `\"`, and keep `#` literally...
         let quote = |value: &str| format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""));
         let mut lines = vec!["[client]".to_owned()];
         match options.get_socket() {
@@ -398,7 +399,7 @@ impl Client {
         }
         lines.push(String::new());
         let defaults = temporary(lines.join("\n").as_bytes())?;
-        // The clients only read `--defaults-extra-file` as their first argument.
+        // The clients only read `--defaults-extra-file` as their first argument...
         let connect = vec![format!("--defaults-extra-file={}", defaults.path().display()).into()];
 
         let mut client = Self::new(connect, Vec::new());
@@ -432,7 +433,7 @@ impl Client {
         if !self.mariadb {
             flags.push("--set-gtid-purged=OFF");
         }
-        // The table to dump, if any, follows the database's name.
+        // The table to dump, if any, follows the database's name...
         let (tables, options): (Vec<&str>, Vec<&str>) = arguments.iter().partition(|arg| !arg.starts_with('-'));
         loop {
             let command: Vec<&str> = flags
@@ -502,7 +503,7 @@ impl Client {
         let input = child.stdin.take();
         let write = async {
             if let (Some(mut input), Some(stdin)) = (input, stdin) {
-                // A client that exits early closes its end, and its exit status reports why.
+                // A client that exits early closes its end, and its exit status reports why...
                 let _ = input.write_all(stdin).await;
             }
         };

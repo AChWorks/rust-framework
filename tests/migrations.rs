@@ -498,7 +498,7 @@ fn on_server(connection: &'static str, url: &str) -> Application {
             ("DB_CONNECTION", connection),
             ("DATABASE_URL", url),
         ]))
-        // One physical connection, so a session setting left behind by a command is visible.
+        // One physical connection, so a session setting left behind by a command is visible...
         .with_config(move |config, _| {
             if let Some(connection) = config.database.connections.get_mut(connection) {
                 connection.max_connections = 1;
@@ -612,7 +612,7 @@ async fn postgres_fresh_keeps_extension_objects_and_drops_user_objects() -> lara
         .await?;
     app.command("migrate --force").await.assert_successful();
     let connection = app.resolve::<DatabaseManager>().await.connection("postgres")?;
-    // pg_buffercache ships with PostgreSQL and, like PostGIS, owns views.
+    // pg_buffercache ships with PostgreSQL and, like PostGIS, owns views...
     connection
         .query(
             "CREATE EXTENSION pg_buffercache; \

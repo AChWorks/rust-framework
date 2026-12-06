@@ -278,15 +278,14 @@ pub enum Failed {
 /// previous `changed()` already observed it), and pends forever if its sender drops without
 /// signaling stop.
 pub(crate) async fn stopped(stop: &mut watch::Receiver<bool>) {
-    if *stop.borrow() {
-        return;
+    if stop.wait_for(|stopped| *stopped).await.is_err() {
+        std::future::pending().await
     }
-    while stop.changed().await.is_ok() {
-        if *stop.borrow() {
-            return;
-        }
-    }
-    std::future::pending().await
+}
+
+#[cfg(any(feature = "database", feature = "redis", feature = "sqs"))]
+pub(crate) fn is_stopped(stop: Option<&watch::Receiver<bool>>) -> bool {
+    stop.is_some_and(|stop| *stop.borrow())
 }
 
 #[cfg(any(feature = "database", feature = "redis", feature = "sqs"))]
@@ -423,8 +422,8 @@ pub(crate) type Factory =
 
 pub struct Factories(pub(super) HashMap<String, Factory>);
 
-impl std::fmt::Debug for Factories {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for Factories {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.debug_struct("Factories").finish_non_exhaustive()
     }
 }
@@ -511,9 +510,20 @@ impl Drivers {
         );
         self
     }
+}
 
-    #[doc(hidden)]
-    pub fn register(self, app: &Bindings) -> Result<Factories, String> {
+/// Framework-only helpers on [`Drivers`].
+pub trait DriversInternals {
+    /// Validates configured custom queue drivers and returns their factories.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a configured custom queue driver isn't registered.
+    fn register(self, app: &Bindings) -> Result<Factories, String>;
+}
+
+impl DriversInternals for Drivers {
+    fn register(self, app: &Bindings) -> Result<Factories, String> {
         for (name, connection) in &app.config().queue.connections {
             if let ConnectionConfig::Custom(connection) = connection
                 && !self.factories.contains_key(&connection.driver.to_ascii_lowercase())

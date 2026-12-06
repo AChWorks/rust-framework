@@ -1,6 +1,7 @@
 use futures_util::stream::BoxStream;
 use futures_util::{StreamExt, TryStreamExt};
 
+use crate::error::ErrorInternals as _;
 use crate::{Error, Result};
 
 use super::super::{Query, sqlx};
@@ -120,8 +121,8 @@ macro_rules! bind_value {
             Value::Json(value) => $query.$method($($sql,)? value.map(sqlx::types::Json)),
             Value::Uuid(value) => bind_uuid!($query, $method, value, $driver $(, $sql)?),
             Value::Ulid(value) => $query.$method($($sql,)? value.map(|value| value.to_string())),
-            // A query builder writes vectors with each database's vector syntax, so only raw SQL
-            // binds one.
+            // A query builder writes vectors with each database's vector syntax, so only raw SQL...
+            // binds one...
             Value::Vector(value) => bind_vector!($query, $method, value, $driver $(, $sql)?),
         }
     }};

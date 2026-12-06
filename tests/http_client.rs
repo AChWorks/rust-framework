@@ -1582,7 +1582,6 @@ async fn redact_url_omits_path_from_errors_and_debug_output() {
             .with("hooks.example.com/down/*", client::failed_connection())
             .with("hooks.example.com/stream/*", "chunk\n");
 
-        // The actual request still sends the full URL path.
         let response = pending.await.unwrap();
         assert_eq!(
             http.sent()[0].url(),
@@ -1592,7 +1591,6 @@ async fn redact_url_omits_path_from_errors_and_debug_output() {
         assert!(response_debug.contains("https://hooks.example.com"), "{response_debug}");
         assert!(!response_debug.contains(SECRET), "{response_debug}");
 
-        // Status errors omit the path.
         let error = client::post(format!("https://hooks.example.com/fail/{SECRET}"))
             .redact_url()
             .ensure_successful()
@@ -1602,7 +1600,6 @@ async fn redact_url_omits_path_from_errors_and_debug_output() {
         assert!(message.contains("https://hooks.example.com"), "{message}");
         assert!(!message.contains(SECRET), "{message}");
 
-        // Decode errors omit the path.
         let response = client::post(format!("https://hooks.example.com/bad-json/{SECRET}"))
             .redact_url()
             .await
@@ -1612,7 +1609,6 @@ async fn redact_url_omits_path_from_errors_and_debug_output() {
         assert!(message.contains("https://hooks.example.com"), "{message}");
         assert!(!message.contains(SECRET), "{message}");
 
-        // Faked connection errors omit the path.
         let error = client::post(format!("https://hooks.example.com/down/{SECRET}"))
             .redact_url()
             .await
@@ -1621,7 +1617,6 @@ async fn redact_url_omits_path_from_errors_and_debug_output() {
         assert!(message.contains("https://hooks.example.com"), "{message}");
         assert!(!message.contains(SECRET), "{message}");
 
-        // Streamed response Debug omits the path.
         let streamed = client::post(format!("https://hooks.example.com/stream/{SECRET}"))
             .redact_url()
             .stream()
@@ -1631,7 +1626,6 @@ async fn redact_url_omits_path_from_errors_and_debug_output() {
         assert!(streamed_debug.contains("https://hooks.example.com"), "{streamed_debug}");
         assert!(!streamed_debug.contains(SECRET), "{streamed_debug}");
 
-        // Invalid URLs omit the path.
         for invalid in [
             format!("ftp://hooks.example.com/services/{SECRET}"),
             format!("hooks.example.com/services/{SECRET}"),
@@ -1642,7 +1636,6 @@ async fn redact_url_omits_path_from_errors_and_debug_output() {
             assert!(!message.contains(SECRET), "{message}");
         }
 
-        // Unredacted requests still keep their path.
         let error = client::post("https://hooks.example.com/fail/public-path")
             .ensure_successful()
             .await

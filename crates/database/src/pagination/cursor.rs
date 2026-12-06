@@ -11,6 +11,7 @@ use serde_json::{Map, Value as Json};
 
 use super::{Paginate, Urls, pending};
 use crate::db::Value;
+use crate::error::ErrorInternals as _;
 
 /// URL-safe base64 that writes no padding and reads a cursor with or without it.
 const CURSOR: GeneralPurpose = GeneralPurpose::new(
@@ -512,7 +513,7 @@ mod query {
     }
 
     /// Fail when the ordering names a table's column, but the row holds another value under its
-    /// name, such as `posts.created_at` when the ordering names `topics.created_at`...
+    /// name, such as `posts.created_at` when the ordering names `topics.created_at`.
     fn check_source<M>(query: &Builder<M>, expr: &Expr, key: &str, column: &str) -> Result<(), String> {
         let ExprKind::Column(ordered) = &expr.0 else {
             return Ok(());
@@ -629,7 +630,7 @@ mod query {
     }
 
     /// Fail when a row holds NULL in an ordered column. A cursor can't place such a row, so pages
-    /// would skip rows...
+    /// would skip rows.
     pub(super) fn check_not_null(rows: &[AnyRow], orders: &[Ordered]) -> crate::Result<()> {
         for row in rows {
             for order in orders {

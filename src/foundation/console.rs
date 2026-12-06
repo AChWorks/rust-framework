@@ -1,19 +1,18 @@
-use crate::console::ConsoleInternals as _;
 use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use super::connections::LimitedListener;
-use super::{Application, LoggingError, shutdown_signal};
-use crate::config::dotenv;
-use crate::console::markup::clean;
-use crate::console::{CommandsInternals as _, Console};
-use crate::context::{App, Context, Internals};
-use crate::error::ErrorInternals as _;
-use crate::errors::panic;
 use axum::serve::ListenerExt as _;
 use futures_util::{FutureExt, future::FusedFuture};
+
+use super::connections::LimitedListener;
+use super::{Application, LoggingError, shutdown_signal, telemetry};
+use crate::config::dotenv;
+use crate::console::markup::clean;
+use crate::console::{CommandsInternals as _, Console, ConsoleInternals as _};
+use crate::context::{App, Context, Internals};
+use crate::errors::panic;
 
 impl Application {
     /// Run the console command given on the command line, or serve the application when there's
@@ -132,26 +131,23 @@ impl Application {
                 let code = match result {
                     Ok(code) => {
                         if code != 0 {
-                            crate::foundation::telemetry::fail(
-                                &span,
-                                &crate::foundation::telemetry::Summary::exit_code(i64::from(code)),
-                            );
+                            telemetry::fail(&span, &telemetry::Summary::exit_code(i64::from(code)));
                         }
                         code
                     }
                     Err(error) => {
                         let code = self.command_failed(&error, console);
                         if code != 0 {
-                            crate::foundation::telemetry::fail(&span, &error);
+                            telemetry::fail(&span, &error);
                         }
                         code
                     }
                 };
                 span.record("process.exit.code", i64::from(code));
                 tracing::debug!(
-                    target: super::telemetry::COMMAND_TARGET,
+                    target: telemetry::COMMAND_TARGET,
                     exit_code = code,
-                    duration_ms = crate::foundation::telemetry::duration_ms(started.elapsed()),
+                    duration_ms = telemetry::duration_ms(started.elapsed()),
                     "Command finished",
                 );
 
@@ -201,9 +197,7 @@ impl Application {
         let shared = Arc::clone(&self.shared);
         let result = async {
             self.check_auth_pages().map_err(std::io::Error::other)?;
-            self.boot()
-                .await
-                .map_err(|error| std::io::Error::other(error.for_boot("the application failed to boot")))?;
+            self.boot().await.map_err(std::io::Error::other)?;
 
             let listener = tokio::net::TcpListener::bind(address).await?;
             self.serve_on(listener, console, shutdown_signal()).await
@@ -309,11 +303,11 @@ async fn finish(shared: &Arc<App>, interrupted: impl Future<Output = ()>) {
         biased;
         () = shared.shutdown.background_finished() => true,
         () = tokio::time::sleep_until(deadline) => {
-            tracing::warn!(target: super::telemetry::COMMAND_TARGET, "Cutting off background work still in progress after {grace}");
+            tracing::warn!(target: telemetry::COMMAND_TARGET, "Cutting off background work still in progress after {grace}");
             false
         }
         () = interrupted => {
-            tracing::warn!(target: super::telemetry::COMMAND_TARGET, "Interrupted: cutting off background work still in progress");
+            tracing::warn!(target: telemetry::COMMAND_TARGET, "Interrupted: cutting off background work still in progress");
             false
         }
     };
@@ -323,7 +317,7 @@ async fn finish(shared: &Arc<App>, interrupted: impl Future<Output = ()>) {
         && tokio::time::timeout_at(deadline, shared.part::<crate::task::ticks::Ticking>().finish(shared))
             .await
             .inspect_err(|_| {
-                tracing::warn!(target: super::telemetry::COMMAND_TARGET, "Cutting off shutdown ticks still running after {grace}");
+                tracing::warn!(target: telemetry::COMMAND_TARGET, "Cutting off shutdown ticks still running after {grace}");
             })
             .is_ok();
 
@@ -353,6 +347,41 @@ fn default_to_serve(arguments: &mut Vec<OsString>) {
 }
 
 const CLOSING: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The application a command runs in, for a command that takes `&Application`.
+#[derive(Default)]
+struct CommandApplication(std::sync::OnceLock<Application>);
+
+impl Application {
+    /// How a command runs another command in this application, as the scheduler does.
+    fn invoke(&self) -> crate::console::Invoke {
+        let app = self.clone();
+
+        crate::console::Invoke(Arc::new(move |arguments, console| {
+            let app = app.clone();
+            Box::pin(async move { app.run_command(OsString::from("app"), arguments, console).await })
+        }))
+    }
+
+    /// The application of the running command.
+    ///
+    /// `#[command]` passes this application to a handler that takes `&Application`.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside a console command.
+    #[doc(hidden)]
+    #[must_use]
+    #[track_caller]
+    pub fn __of_command() -> Self {
+        Context::expect("a command's `&Application` argument")
+            .local::<CommandApplication>()
+            .0
+            .get()
+            .cloned()
+            .expect("a command takes `&Application` only when the application runs it")
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -578,22 +607,19 @@ mod tests {
 
     #[test]
     fn the_process_stops_when_its_log_files_cant_be_written() {
-        let file = std::env::temp_dir().join(format!("laravel-unwritable-logs-{}", std::process::id()));
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("base");
         std::fs::write(&file, "").unwrap();
         let app = Application::configure()
             .replace_env(crate::config::Env::default())
-            .with_config({
-                let file = file.clone();
-                move |config, _| {
-                    config.app.base_path = file;
-                    config.logging.channels = vec![LogChannel::stderr(), LogChannel::daily()];
-                }
+            .with_config(move |config, _| {
+                config.app.base_path = file;
+                config.logging.channels = vec![LogChannel::stderr(), LogChannel::daily()];
             })
             .create();
 
         let code = app.run_with("app".into(), vec!["route:list".into()]);
 
-        let _ = std::fs::remove_file(file);
         assert_eq!(code, ExitCode::FAILURE);
     }
 
@@ -716,15 +742,8 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(5), entered.notified())
                 .await
                 .unwrap();
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
             let observer = app.clone();
-            let (stop, stopped) = tokio::sync::oneshot::channel();
-            let mut server = tokio::spawn(async move {
-                app.serve_on(listener, &mut Console::captured(), async {
-                    let _ = stopped.await;
-                })
-                .await
-            });
+            let (stop, server) = serving(app);
             stop.send(()).unwrap();
             tokio::time::timeout(Duration::from_secs(5), observer.shared.shutdown.begun())
                 .await
@@ -734,13 +753,7 @@ mod tests {
                 "in-flight work may still acquire database connections"
             );
             release.notify_one();
-            let result = tokio::time::timeout(Duration::from_secs(4), &mut server).await;
-            if result.is_err() {
-                server.abort();
-            }
-            result
-                .expect("held native leases cannot hang server shutdown")
-                .unwrap()?;
+            stopped(server).await?;
             assert_eq!(finished.load(Ordering::SeqCst), 1);
             assert!(pool.is_closed());
             drop(lease);
@@ -820,12 +833,6 @@ mod tests {
     #[tokio::test]
     async fn an_idle_server_waits_for_background_work_then_enforces_its_deadline() {
         for (complete, event) in [(true, true), (false, true), (true, false), (false, false)] {
-            struct Payload(Arc<AtomicUsize>);
-            impl Drop for Payload {
-                fn drop(&mut self) {
-                    self.0.fetch_add(1, Ordering::SeqCst);
-                }
-            }
             let entered = Arc::new(Notify::new());
             let release = Arc::new(Notify::new());
             let dropped = Arc::new(AtomicUsize::new(0));
@@ -838,7 +845,7 @@ mod tests {
                     let entered = Arc::clone(&entered);
                     let release = Arc::clone(&release);
                     move |events, _| {
-                        events.listen(move |event: Event<Payload>| {
+                        events.listen(move |event: Event<Dropped>| {
                             let entered = Arc::clone(&entered);
                             let release = Arc::clone(&release);
                             async move {
@@ -851,7 +858,7 @@ mod tests {
                 })
                 .create();
             app.scope(async || {
-                let payload = Payload(Arc::clone(&dropped));
+                let payload = Dropped(Arc::clone(&dropped));
                 if event {
                     event::dispatch_background(payload).unwrap();
                 } else {
@@ -870,15 +877,8 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(5), entered.notified())
                 .await
                 .unwrap();
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let observer = app.clone();
-            let (stop, stopped) = tokio::sync::oneshot::channel();
-            let mut server = tokio::spawn(async move {
-                app.serve_on(listener, &mut Console::captured(), async {
-                    let _ = stopped.await;
-                })
-                .await
-            });
+            let (stop, server) = serving(app);
             stop.send(()).unwrap();
             tokio::time::timeout(Duration::from_secs(5), observer.shared.shutdown.begun())
                 .await
@@ -892,14 +892,7 @@ mod tests {
             if complete {
                 release.notify_one();
             }
-            let result = tokio::time::timeout(Duration::from_secs(5), &mut server).await;
-            if result.is_err() {
-                server.abort();
-            }
-            result
-                .expect("shutdown is bounded")
-                .expect("server did not panic")
-                .unwrap();
+            stopped(server).await.unwrap();
             assert_eq!(dropped.load(Ordering::SeqCst), 1);
         }
     }
@@ -921,11 +914,12 @@ mod tests {
         (stop, server)
     }
 
-    async fn stopped(server: tokio::task::JoinHandle<std::io::Result<()>>) -> std::io::Result<()> {
-        tokio::time::timeout(Duration::from_secs(5), server)
-            .await
-            .expect("shutdown is bounded")
-            .expect("server did not panic")
+    async fn stopped(mut server: tokio::task::JoinHandle<std::io::Result<()>>) -> std::io::Result<()> {
+        let result = tokio::time::timeout(Duration::from_secs(5), &mut server).await;
+        if result.is_err() {
+            server.abort();
+        }
+        result.expect("shutdown is bounded").expect("server did not panic")
     }
 
     #[tokio::test]
@@ -957,10 +951,10 @@ mod tests {
                 .create();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
-            let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+            let (stop, shutdown) = tokio::sync::oneshot::channel::<()>();
             let server = tokio::spawn(async move {
                 app.serve_on(listener, &mut Console::captured(), async {
-                    let _ = stopped.await;
+                    let _ = shutdown.await;
                 })
                 .await
             });
@@ -982,11 +976,7 @@ mod tests {
 
             drop(second);
             stop.send(()).unwrap();
-            tokio::time::timeout(Duration::from_secs(5), server)
-                .await
-                .expect("shutdown is bounded")
-                .unwrap()
-                .unwrap();
+            stopped(server).await.unwrap();
         }
     }
 
@@ -1216,7 +1206,7 @@ mod tests {
                     }
                 })
                 .create();
-            let (stop, mut server) = serving(app);
+            let (stop, server) = serving(app);
             tokio::time::timeout(Duration::from_secs(5), entered.notified())
                 .await
                 .unwrap();
@@ -1227,48 +1217,9 @@ mod tests {
             if complete {
                 release.notify_one();
             }
-            let result = tokio::time::timeout(Duration::from_secs(5), &mut server).await;
-            if result.is_err() {
-                server.abort();
-            }
-            result.expect("shutdown is bounded").unwrap().unwrap();
+            stopped(server).await.unwrap();
             let expected: &[&str] = if complete { &["held", "final"] } else { &[] };
             assert_eq!(*events.lock().unwrap(), expected);
         }
-    }
-}
-
-/// The application a command runs in, for a command that takes `&Application`.
-#[derive(Default)]
-struct CommandApplication(std::sync::OnceLock<Application>);
-
-impl Application {
-    /// How a command runs another command in this application, as the scheduler does.
-    fn invoke(&self) -> crate::console::Invoke {
-        let app = self.clone();
-
-        crate::console::Invoke(Arc::new(move |arguments, console| {
-            let app = app.clone();
-            Box::pin(async move { app.run_command(OsString::from("app"), arguments, console).await })
-        }))
-    }
-
-    /// The application of the running command.
-    ///
-    /// `#[command]` passes this application to a handler that takes `&Application`.
-    ///
-    /// # Panics
-    ///
-    /// Panics outside a console command.
-    #[doc(hidden)]
-    #[must_use]
-    #[track_caller]
-    pub fn __of_command() -> Self {
-        Context::expect("a command's `&Application` argument")
-            .local::<CommandApplication>()
-            .0
-            .get()
-            .cloned()
-            .expect("a command takes `&Application` only when the application runs it")
     }
 }

@@ -9,7 +9,7 @@ use std::ops::Deref;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use super::Encrypter;
+use super::{Encrypter, EncrypterInternals};
 use crate::context::{Context, Internals};
 use crate::db::{AnyRow, Decode, Nullable, Value};
 use crate::model::FillValue;
@@ -94,13 +94,13 @@ impl<T: Encryptable> Encrypted<T> {
 }
 
 impl<T> Encrypted<T> {
-    /// Return the plain value.
+    /// Returns the plain value.
     #[must_use]
     pub fn into_inner(self) -> T {
         self.value
     }
 
-    /// Return whether a key in `APP_PREVIOUS_KEYS` encrypted the value, instead of the current key.
+    /// Returns whether a key in `APP_PREVIOUS_KEYS` encrypted the value, instead of the current key.
     ///
     /// Setting the value again in an update encrypts it with the current key.
     #[must_use]
@@ -179,7 +179,7 @@ impl Encryptable for String {
 /// Encrypt a value's JSON, for the [`Encryptable`] impls of lists, maps, and `db::Json` types.
 #[doc(hidden)]
 pub fn __encrypt_json<T: Serialize>(value: &T, encrypter: &Encrypter) -> crate::Result<String> {
-    Ok(encrypter.encrypt_string(&serde_json::to_string(value)?)?)
+    Ok(encrypter.encrypt(value)?)
 }
 
 /// Decrypt a value's JSON, and whether a previous key decrypted it.

@@ -1,10 +1,10 @@
-use std::path::Path;
-
 use sqlx::Database;
 
 use super::Driver;
+use crate::Result;
 use crate::config::database::Source;
-use crate::{Error, Result};
+
+pub(super) use self::private::Sealed;
 
 /// A `SQLx` backend that [`Connection`](super::Connection) supports: `sqlx::Postgres`,
 /// `sqlx::MySql`, or `sqlx::Sqlite`, each behind its `database-*` Cargo feature.
@@ -13,53 +13,29 @@ use crate::{Error, Result};
 pub trait Backend:
     Database<Connection: Sync, Arguments: Clone> + sqlx::database::HasStatementCache + Sync + private::Sealed
 {
-    /// The backend's dialect. MariaDB shares the MySQL backend, so a connection's `driver` tells the two apart.
-    #[doc(hidden)]
-    const DRIVER: Driver;
-    #[doc(hidden)]
-    const INSERT_ID_FROM_RESULT: bool = false;
-    #[doc(hidden)]
-    fn initialize<'c>(
-        connection: &'c mut Self::Connection,
-        statements: &'c [sqlx::SqlStr],
-    ) -> futures_util::future::BoxFuture<'c, sqlx::Result<()>>;
-    #[doc(hidden)]
-    fn native(source: &Source) -> Option<&<Self::Connection as sqlx::Connection>::Options>;
     #[doc(hidden)]
     #[must_use]
     fn accepts(source: &Source) -> bool {
         Self::native(source).is_some() || matches!(source, Source::Url(url) if has_scheme(url, Self::URL_SCHEMES))
     }
     #[doc(hidden)]
-    fn options(
-        source: &Source,
-        base_path: &Path,
-        host: Option<&str>,
-    ) -> Result<<Self::Connection as sqlx::Connection>::Options>;
-    #[doc(hidden)]
-    fn rows_affected(result: &Self::QueryResult) -> u64;
-    #[doc(hidden)]
     fn last_insert_id(_: &Self::QueryResult) -> Result<Option<i64>> {
         Ok(None)
-    }
-    #[doc(hidden)]
-    fn retryable(error: &Error) -> bool;
-    #[doc(hidden)]
-    #[must_use]
-    fn invalidates_transaction(_: &Error) -> bool {
-        false
-    }
-    #[doc(hidden)]
-    #[must_use]
-    fn aborts_transaction_scope(_: &Error) -> bool {
-        false
     }
 }
 
 mod private {
-    use futures_util::future::BoxFuture;
+    use std::path::Path;
 
-    use super::Backend;
+    use futures_util::future::BoxFuture;
+    use sqlx::Database;
+
+    #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+    use super::host_and_port;
+    #[cfg(feature = "database-sqlite")]
+    use super::sqlite_url_options;
+    use super::{Backend, Driver, connect_options};
+    use crate::config::database::Source;
     use crate::db::connection::Side;
     use crate::db::pools::Lease;
     use crate::db::query::{Operation, Outcome};
@@ -67,7 +43,38 @@ mod private {
     use crate::{Error, Result};
 
     /// Seals [`Backend`], and holds the methods only this crate calls, which `laravel` can't export.
-    pub trait Sealed {
+    pub trait Sealed: Database<Connection: Sync, Arguments: Clone> {
+        /// The backend's dialect. MariaDB shares the MySQL backend, so a connection's `driver` tells the two apart.
+        const DRIVER: Driver;
+        const INSERT_ID_FROM_RESULT: bool = false;
+
+        fn initialize<'c>(
+            connection: &'c mut Self::Connection,
+            statements: &'c [sqlx::SqlStr],
+        ) -> BoxFuture<'c, sqlx::Result<()>>;
+
+        fn native(source: &Source) -> Option<&<Self::Connection as sqlx::Connection>::Options>;
+
+        fn options(
+            source: &Source,
+            base_path: &Path,
+            host: Option<&str>,
+        ) -> Result<<Self::Connection as sqlx::Connection>::Options>;
+
+        fn rows_affected(result: &Self::QueryResult) -> u64;
+
+        fn retryable(error: &Error) -> bool;
+
+        #[must_use]
+        fn invalidates_transaction(_: &Error) -> bool {
+            false
+        }
+
+        #[must_use]
+        fn aborts_transaction_scope(_: &Error) -> bool {
+            false
+        }
+
         /// Run a query. Each backend's implementation is concrete, so this crate compiles the pool and
         /// connection code a query reaches once per backend, rather than every crate that runs a query
         /// compiling its own copy.
@@ -106,53 +113,179 @@ mod private {
             Self: Backend;
     }
 
-    macro_rules! sealed {
-        ($backend:ty) => {
-            impl Sealed for $backend {
-                fn run_operation<'c>(
-                    query: Query<'c, Self>,
-                    operation: Operation,
-                ) -> BoxFuture<'c, Result<Outcome<Self>>> {
-                    Box::pin(query.run_operation(operation))
-                }
+    macro_rules! sealed_methods {
+        () => {
+            fn initialize<'c>(
+                connection: &'c mut Self::Connection,
+                statements: &'c [sqlx::SqlStr],
+            ) -> BoxFuture<'c, sqlx::Result<()>> {
+                Box::pin(async move {
+                    for statement in statements {
+                        sqlx::raw_sql(statement.clone()).execute(&mut *connection).await?;
+                    }
+                    Ok(())
+                })
+            }
 
-                fn acquire_from<'a>(
-                    connection: &'a Connection<Self>,
-                    side: Side<'a>,
-                ) -> BoxFuture<'a, Result<Lease<Self>>> {
-                    Box::pin(connection.acquire_from_pools(side))
-                }
+            fn rows_affected(result: &Self::QueryResult) -> u64 {
+                result.rows_affected()
+            }
 
-                fn begin_root(connection: &Connection<Self>) -> BoxFuture<'_, Result<Transaction<'static, Self>>> {
-                    Box::pin(connection.begin_transaction())
-                }
+            fn run_operation<'c>(query: Query<'c, Self>, operation: Operation) -> BoxFuture<'c, Result<Outcome<Self>>> {
+                Box::pin(query.run_operation(operation))
+            }
 
-                fn begin_savepoint<'t>(
-                    transaction: &'t mut Transaction<'_, Self>,
-                ) -> BoxFuture<'t, Result<Transaction<'t, Self>>> {
-                    Box::pin(transaction.begin_level())
-                }
+            fn acquire_from<'a>(
+                connection: &'a Connection<Self>,
+                side: Side<'a>,
+            ) -> BoxFuture<'a, Result<Lease<Self>>> {
+                Box::pin(connection.acquire_from_pools(side))
+            }
 
-                fn commit_level(transaction: Transaction<'_, Self>) -> BoxFuture<'_, Result<()>> {
-                    Box::pin(transaction.commit_level())
-                }
+            fn begin_root(connection: &Connection<Self>) -> BoxFuture<'_, Result<Transaction<'static, Self>>> {
+                Box::pin(connection.begin_transaction())
+            }
 
-                fn roll_back_level<'a>(
-                    transaction: Transaction<'a, Self>,
-                    error: Option<&'a Error>,
-                ) -> BoxFuture<'a, Result<()>> {
-                    Box::pin(transaction.roll_back(error))
-                }
+            fn begin_savepoint<'t>(
+                transaction: &'t mut Transaction<'_, Self>,
+            ) -> BoxFuture<'t, Result<Transaction<'t, Self>>> {
+                Box::pin(transaction.begin_level())
+            }
+
+            fn commit_level(transaction: Transaction<'_, Self>) -> BoxFuture<'_, Result<()>> {
+                Box::pin(transaction.commit_level())
+            }
+
+            fn roll_back_level<'a>(
+                transaction: Transaction<'a, Self>,
+                error: Option<&'a Error>,
+            ) -> BoxFuture<'a, Result<()>> {
+                Box::pin(transaction.roll_back(error))
             }
         };
     }
 
+    fn database_error<E: sqlx::error::DatabaseError + 'static>(error: &Error) -> Option<&E> {
+        error
+            .downcast_ref::<sqlx::Error>()
+            .and_then(sqlx::Error::as_database_error)
+            .and_then(|error| error.try_downcast_ref::<E>())
+    }
+
     #[cfg(feature = "database-postgres")]
-    sealed!(sqlx::Postgres);
+    impl Sealed for sqlx::Postgres {
+        const DRIVER: Driver = Driver::Postgres;
+
+        sealed_methods!();
+
+        fn native(source: &Source) -> Option<&sqlx::postgres::PgConnectOptions> {
+            match source {
+                Source::Postgres(options) => Some(options),
+                _ => None,
+            }
+        }
+
+        fn options(source: &Source, _: &Path, host: Option<&str>) -> Result<sqlx::postgres::PgConnectOptions> {
+            let options = connect_options::<Self>(source)?;
+            let Some(address) = host else {
+                return Ok(options);
+            };
+            Ok(match host_and_port(address)? {
+                (host, Some(port)) => options.host(host).port(port),
+                (host, None) => options.host(host),
+            })
+        }
+
+        fn retryable(error: &Error) -> bool {
+            database_error::<sqlx::postgres::PgDatabaseError>(error)
+                .is_some_and(|error| matches!(error.code(), "40001" | "40P01"))
+        }
+
+        fn aborts_transaction_scope(error: &Error) -> bool {
+            error
+                .downcast_ref::<sqlx::Error>()
+                .and_then(sqlx::Error::as_database_error)
+                .is_some()
+        }
+    }
+
     #[cfg(feature = "database-mysql")]
-    sealed!(sqlx::MySql);
+    impl Sealed for sqlx::MySql {
+        const DRIVER: Driver = Driver::MySql;
+        const INSERT_ID_FROM_RESULT: bool = true;
+
+        sealed_methods!();
+
+        fn native(source: &Source) -> Option<&sqlx::mysql::MySqlConnectOptions> {
+            match source {
+                Source::MySql(options) | Source::MariaDb(options) => Some(options),
+                _ => None,
+            }
+        }
+
+        fn options(source: &Source, _: &Path, host: Option<&str>) -> Result<sqlx::mysql::MySqlConnectOptions> {
+            let options = connect_options::<Self>(source)?;
+            let Some(address) = host else {
+                return Ok(options);
+            };
+            Ok(match host_and_port(address)? {
+                (host, Some(port)) => options.host(host).port(port),
+                (host, None) => options.host(host),
+            })
+        }
+
+        fn retryable(error: &Error) -> bool {
+            database_error::<sqlx::mysql::MySqlDatabaseError>(error)
+                .is_some_and(|error| matches!(error.number(), 1020 | 1205 | 1213))
+        }
+
+        fn invalidates_transaction(error: &Error) -> bool {
+            database_error::<sqlx::mysql::MySqlDatabaseError>(error)
+                .is_some_and(|error| matches!(error.number(), 1020 | 1213))
+        }
+    }
+
     #[cfg(feature = "database-sqlite")]
-    sealed!(sqlx::Sqlite);
+    impl Sealed for sqlx::Sqlite {
+        const DRIVER: Driver = Driver::Sqlite;
+
+        sealed_methods!();
+
+        fn native(source: &Source) -> Option<&sqlx::sqlite::SqliteConnectOptions> {
+            match source {
+                Source::Sqlite(options) => Some(options),
+                _ => None,
+            }
+        }
+
+        fn options(
+            source: &Source,
+            base_path: &Path,
+            host: Option<&str>,
+        ) -> Result<sqlx::sqlite::SqliteConnectOptions> {
+            if host.is_some() {
+                return Err(crate::error::fail("SQLite doesn't support database host overrides"));
+            }
+            let options = match source {
+                Source::Url(url) => sqlite_url_options(url)?,
+                native => connect_options::<Self>(native)?,
+            };
+            let path = options.get_filename();
+            if path == Path::new(":memory:") || path.is_absolute() {
+                return Ok(options);
+            }
+
+            let path = base_path.join(path);
+            Ok(options.filename(path))
+        }
+
+        fn retryable(error: &Error) -> bool {
+            database_error::<sqlx::sqlite::SqliteError>(error)
+                .and_then(sqlx::error::DatabaseError::code)
+                .and_then(|code| code.parse::<u32>().ok())
+                .is_some_and(|code| matches!(code & 0xff, 5 | 6))
+        }
+    }
 }
 
 fn has_scheme(url: &str, schemes: &[&str]) -> bool {
@@ -190,157 +323,28 @@ fn connect_options<DB: Backend>(source: &Source) -> Result<<DB::Connection as sq
     }
 }
 
-macro_rules! connection_methods {
-    () => {
-        fn initialize<'c>(
-            connection: &'c mut Self::Connection,
-            statements: &'c [sqlx::SqlStr],
-        ) -> futures_util::future::BoxFuture<'c, sqlx::Result<()>> {
-            Box::pin(async move {
-                for statement in statements {
-                    sqlx::raw_sql(statement.clone()).execute(&mut *connection).await?;
-                }
-                Ok(())
-            })
-        }
-    };
-}
-
 #[cfg(feature = "database-postgres")]
-impl Backend for sqlx::Postgres {
-    const DRIVER: Driver = Driver::Postgres;
-
-    connection_methods!();
-
-    fn native(source: &Source) -> Option<&sqlx::postgres::PgConnectOptions> {
-        match source {
-            Source::Postgres(options) => Some(options),
-            _ => None,
-        }
-    }
-    fn options(source: &Source, _: &Path, host: Option<&str>) -> Result<sqlx::postgres::PgConnectOptions> {
-        let options = connect_options::<Self>(source)?;
-        let Some(address) = host else {
-            return Ok(options);
-        };
-        Ok(match host_and_port(address)? {
-            (host, Some(port)) => options.host(host).port(port),
-            (host, None) => options.host(host),
-        })
-    }
-    fn rows_affected(result: &Self::QueryResult) -> u64 {
-        result.rows_affected()
-    }
-    fn retryable(error: &Error) -> bool {
-        error
-            .downcast_ref::<sqlx::Error>()
-            .and_then(sqlx::Error::as_database_error)
-            .and_then(|error| error.try_downcast_ref::<sqlx::postgres::PgDatabaseError>())
-            .is_some_and(|error| matches!(error.code(), "40001" | "40P01"))
-    }
-    fn aborts_transaction_scope(error: &Error) -> bool {
-        error
-            .downcast_ref::<sqlx::Error>()
-            .and_then(sqlx::Error::as_database_error)
-            .is_some()
-    }
-}
+impl Backend for sqlx::Postgres {}
 
 #[cfg(feature = "database-mysql")]
 impl Backend for sqlx::MySql {
-    const DRIVER: Driver = Driver::MySql;
-    const INSERT_ID_FROM_RESULT: bool = true;
-
-    connection_methods!();
-
-    fn native(source: &Source) -> Option<&sqlx::mysql::MySqlConnectOptions> {
-        match source {
-            Source::MySql(options) | Source::MariaDb(options) => Some(options),
-            _ => None,
-        }
-    }
-    fn options(source: &Source, _: &Path, host: Option<&str>) -> Result<sqlx::mysql::MySqlConnectOptions> {
-        let options = connect_options::<Self>(source)?;
-        let Some(address) = host else {
-            return Ok(options);
-        };
-        Ok(match host_and_port(address)? {
-            (host, Some(port)) => options.host(host).port(port),
-            (host, None) => options.host(host),
-        })
-    }
-    fn rows_affected(result: &Self::QueryResult) -> u64 {
-        result.rows_affected()
-    }
     fn last_insert_id(result: &Self::QueryResult) -> Result<Option<i64>> {
         match result.last_insert_id() {
             0 => Ok(None),
             id => i64::try_from(id).map(Some).map_err(Into::into),
         }
     }
-    fn retryable(error: &Error) -> bool {
-        error
-            .downcast_ref::<sqlx::Error>()
-            .and_then(sqlx::Error::as_database_error)
-            .and_then(|error| error.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>())
-            .is_some_and(|error| matches!(error.number(), 1020 | 1205 | 1213))
-    }
-    fn invalidates_transaction(error: &Error) -> bool {
-        error
-            .downcast_ref::<sqlx::Error>()
-            .and_then(sqlx::Error::as_database_error)
-            .and_then(|error| error.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>())
-            .is_some_and(|error| matches!(error.number(), 1020 | 1213))
-    }
 }
 
 #[cfg(feature = "database-sqlite")]
 impl Backend for sqlx::Sqlite {
-    const DRIVER: Driver = Driver::Sqlite;
-
-    connection_methods!();
-
-    fn native(source: &Source) -> Option<&sqlx::sqlite::SqliteConnectOptions> {
-        match source {
-            Source::Sqlite(options) => Some(options),
-            _ => None,
-        }
-    }
-    fn options(source: &Source, base_path: &Path, host: Option<&str>) -> Result<sqlx::sqlite::SqliteConnectOptions> {
-        if host.is_some() {
-            return Err(crate::error::fail("SQLite doesn't support database host overrides"));
-        }
-        let options = match source {
-            Source::Url(url) => sqlite_url_options(url)?,
-            native => connect_options::<Self>(native)?,
-        };
-        let path = options.get_filename();
-        if path == Path::new(":memory:") || path.is_absolute() {
-            return Ok(options);
-        }
-
-        let path = base_path.join(path);
-        Ok(options.filename(path))
-    }
-    fn rows_affected(result: &Self::QueryResult) -> u64 {
-        result.rows_affected()
-    }
     fn last_insert_id(result: &Self::QueryResult) -> Result<Option<i64>> {
         Ok(Some(result.last_insert_rowid()))
-    }
-    fn retryable(error: &Error) -> bool {
-        error
-            .downcast_ref::<sqlx::Error>()
-            .and_then(sqlx::Error::as_database_error)
-            .and_then(|error| error.try_downcast_ref::<sqlx::sqlite::SqliteError>())
-            .and_then(sqlx::error::DatabaseError::code)
-            .and_then(|code| code.parse::<u32>().ok())
-            .is_some_and(|code| matches!(code & 0xff, 5 | 6))
     }
 }
 
 /// Parses a SQLite URL, applying the `journal_mode`, `synchronous`, and `busy_timeout` (in
-/// milliseconds) options that Laravel PHP accepts and `SQLx` doesn't.
+/// milliseconds) query options that `SQLx`'s URL parser doesn't accept.
 #[cfg(feature = "database-sqlite")]
 fn sqlite_url_options(url: &str) -> Result<sqlx::sqlite::SqliteConnectOptions> {
     const PRAGMAS: [&str; 3] = ["journal_mode", "synchronous", "busy_timeout"];
@@ -378,4 +382,94 @@ fn sqlite_url_options(url: &str) -> Result<sqlx::sqlite::SqliteConnectOptions> {
     }
 
     Ok(options)
+}
+
+#[cfg(all(test, feature = "database-sqlite"))]
+mod tests {
+    use std::path::Path;
+
+    use sqlx::ConnectOptions as _;
+    use sqlx::Sqlite;
+    use sqlx::sqlite::SqliteConnectOptions;
+
+    use super::Sealed as _;
+    use crate::config::database::ConnectionConfig;
+
+    #[test]
+    fn sqlite_paths_are_relative_to_base_and_hosts_are_rejected() -> crate::Result<()> {
+        let config = ConnectionConfig::sqlite(SqliteConnectOptions::new().filename("app.sqlite"));
+        let options = Sqlite::options(&config.source, Path::new("/application"), None)?;
+        assert_eq!(options.get_filename(), Path::new("/application/app.sqlite"));
+        assert!(Sqlite::options(&config.source, Path::new("/application"), Some("host")).is_err());
+
+        let memory = Sqlite::options(
+            &ConnectionConfig::new("sqlite://?mode=memory&cache=shared&synchronous=off").source,
+            Path::new("/"),
+            None,
+        )?
+        .to_url_lossy();
+        assert!(memory.as_str().contains("mode=memory"), "{memory}");
+        assert!(memory.as_str().contains("cache=shared"), "{memory}");
+        Ok(())
+    }
+
+    #[cfg(feature = "database-postgres")]
+    #[test]
+    fn postgres_native_options_inherit_everything_except_host() -> crate::Result<()> {
+        use sqlx::postgres::PgConnectOptions;
+
+        let config = ConnectionConfig::postgres(
+            PgConnectOptions::new()
+                .host("primary")
+                .port(5433)
+                .username("user")
+                .password("secret")
+                .database("app"),
+        );
+        let options = sqlx::Postgres::options(&config.source, Path::new("/"), Some("replica"))?;
+        assert_eq!(options.get_host(), "replica");
+        assert_eq!(options.get_port(), 5433);
+        assert_eq!(options.get_username(), "user");
+        assert_eq!(options.get_database(), Some("app"));
+        let options = sqlx::Postgres::options(&config.source, Path::new("/"), Some("replica:6432"))?;
+        assert_eq!((options.get_host(), options.get_port()), ("replica", 6432));
+        let options = sqlx::Postgres::options(&config.source, Path::new("/"), Some("[::1]:6432"))?;
+        assert_eq!((options.get_host(), options.get_port()), ("::1", 6432));
+        let options = sqlx::Postgres::options(&config.source, Path::new("/"), Some("[::1]"))?;
+        assert_eq!((options.get_host(), options.get_port()), ("::1", 5433));
+        let error = sqlx::Postgres::options(&config.source, Path::new("/"), Some("replica:pg")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("the database host `replica:pg` has an invalid port")
+        );
+        assert!(Sqlite::options(&config.source, Path::new("/"), None).is_err());
+        assert!(!format!("{config:?}").contains("secret"));
+        Ok(())
+    }
+
+    #[cfg(feature = "database-mysql")]
+    #[test]
+    fn mysql_native_options_inherit_everything_except_host() -> crate::Result<()> {
+        use sqlx::mysql::MySqlConnectOptions;
+
+        let config = ConnectionConfig::mysql(
+            MySqlConnectOptions::new()
+                .host("primary")
+                .port(3307)
+                .username("user")
+                .password("secret")
+                .database("app"),
+        );
+        let options = sqlx::MySql::options(&config.source, Path::new("/"), Some("replica"))?;
+        assert_eq!(options.get_host(), "replica");
+        assert_eq!(options.get_port(), 3307);
+        let options = sqlx::MySql::options(&config.source, Path::new("/"), Some("replica:3308"))?;
+        assert_eq!((options.get_host(), options.get_port()), ("replica", 3308));
+        assert_eq!(options.get_username(), "user");
+        assert_eq!(options.get_database(), Some("app"));
+        assert!(Sqlite::options(&config.source, Path::new("/"), None).is_err());
+        assert!(!format!("{config:?}").contains("secret"));
+        Ok(())
+    }
 }

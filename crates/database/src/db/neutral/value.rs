@@ -159,55 +159,50 @@ impl Value<'_> {
 
     /// This value as an encoded JSON document. SQL NULL becomes JSON null, and decimals become exact numbers.
     pub(crate) fn to_encoded_json(&self) -> crate::Result<EncodedJson> {
-        let payload = match self {
-            Self::Boolean(value) => serde_json::to_value(value).map(JsonPayload::Value),
-            Self::SmallInteger(value) => serde_json::to_value(value).map(JsonPayload::Value),
-            Self::Integer(value) => serde_json::to_value(value).map(JsonPayload::Value),
-            Self::BigInteger(value) => serde_json::to_value(value).map(JsonPayload::Value),
-            Self::UnsignedInteger(value) => serde_json::to_value(value).map(JsonPayload::Value),
-            Self::Real(value) => serde_json::to_value(value).map(JsonPayload::Value),
-            Self::Double(value) => serde_json::to_value(value).map(JsonPayload::Value),
-            Self::Text(value) => serde_json::to_value(value).map(JsonPayload::Value),
-            Self::Binary(value) => serde_json::to_value(value).map(JsonPayload::Value),
-            Self::Date(value) => serde_json::to_value(value).map(JsonPayload::Value),
-            Self::Time(value) => serde_json::to_value(value).map(JsonPayload::Value),
-            Self::DateTime(value) => serde_json::to_value(value).map(JsonPayload::Value),
-            Self::Timestamp(value) => serde_json::to_value(value).map(JsonPayload::Value),
-            Self::Decimal(None) | Self::Json(None) => Ok(JsonPayload::Value(serde_json::Value::Null)),
-            Self::Decimal(Some(value)) => {
-                serde_json::value::RawValue::from_string(value.to_string()).map(JsonPayload::Raw)
-            }
-            Self::Json(Some(EncodedJson(json))) => {
-                return json
-                    .clone()
-                    .map(|payload| EncodedJson(Ok(payload)))
-                    .map_err(crate::Error::from);
-            }
-            Self::Uuid(value) => serde_json::to_value(value).map(JsonPayload::Value),
-            Self::Ulid(value) => serde_json::to_value(value).map(JsonPayload::Value),
-            Self::Vector(value) => serde_json::to_value(value).map(JsonPayload::Value),
-        };
-
-        Ok(EncodedJson(Ok(payload?)))
+        Ok(EncodedJson(Ok(self.json_payload()?)))
     }
 
     /// This value serialized as a JSON string, preserving exact decimal numbers.
     pub(crate) fn to_json_string(&self) -> crate::Result<String> {
-        let encoded = self.to_encoded_json()?;
-        match encoded.0 {
-            Ok(payload) => Ok(payload.to_json_string()),
-            Err(error) => Err(crate::Error::from(error)),
-        }
+        Ok(self.json_payload()?.to_json_string())
     }
 
     /// This value as a [`serde_json::Value`]. Decimals that fit in `i64`/`f64` become JSON numbers.
     pub(crate) fn to_json_value(&self) -> crate::Result<serde_json::Value> {
-        let encoded = self.to_encoded_json()?;
-        match encoded.0 {
-            Ok(JsonPayload::Value(value)) => Ok(value),
-            Ok(JsonPayload::Raw(raw)) => Ok(serde_json::from_str(raw.get())?),
-            Err(error) => Err(crate::Error::from(error)),
+        match self.json_payload()? {
+            JsonPayload::Value(value) => Ok(value),
+            JsonPayload::Raw(raw) => Ok(serde_json::from_str(raw.get())?),
         }
+    }
+
+    fn json_payload(&self) -> crate::Result<JsonPayload> {
+        let value = match self {
+            Self::Boolean(value) => serde_json::to_value(value),
+            Self::SmallInteger(value) => serde_json::to_value(value),
+            Self::Integer(value) => serde_json::to_value(value),
+            Self::BigInteger(value) => serde_json::to_value(value),
+            Self::UnsignedInteger(value) => serde_json::to_value(value),
+            Self::Real(value) => serde_json::to_value(value),
+            Self::Double(value) => serde_json::to_value(value),
+            Self::Text(value) => serde_json::to_value(value),
+            Self::Binary(value) => serde_json::to_value(value),
+            Self::Date(value) => serde_json::to_value(value),
+            Self::Time(value) => serde_json::to_value(value),
+            Self::DateTime(value) => serde_json::to_value(value),
+            Self::Timestamp(value) => serde_json::to_value(value),
+            Self::Decimal(None) | Self::Json(None) => Ok(serde_json::Value::Null),
+            Self::Decimal(Some(value)) => {
+                return Ok(JsonPayload::Raw(serde_json::value::RawValue::from_string(
+                    value.to_string(),
+                )?));
+            }
+            Self::Json(Some(EncodedJson(json))) => return json.clone().map_err(crate::Error::from),
+            Self::Uuid(value) => serde_json::to_value(value),
+            Self::Ulid(value) => serde_json::to_value(value),
+            Self::Vector(value) => serde_json::to_value(value),
+        };
+
+        Ok(JsonPayload::Value(value?))
     }
 }
 

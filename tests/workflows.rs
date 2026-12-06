@@ -1311,6 +1311,17 @@ mod database {
         connection.transaction(schema::migrate).await
     }
 
+    async fn migrate_queue(connection: &AnyConnection) -> laravel::Result<()> {
+        migrate(connection).await?;
+        connection.query(create_table(connection.driver())).statement().await?;
+        connection
+            .query(create_failed_table(connection.driver()))
+            .statement()
+            .await?;
+
+        Ok(())
+    }
+
     async fn application(url: String) -> Application {
         let app = Application::configure()
             .for_testing(env!("CARGO_MANIFEST_DIR"))
@@ -1354,13 +1365,7 @@ mod database {
             })
             .create();
         app.scope(async || {
-            let connection = db::default_connection()?;
-            migrate(&connection).await?;
-            connection.query(create_table(connection.driver())).statement().await?;
-            connection
-                .query(create_failed_table(connection.driver()))
-                .statement()
-                .await?;
+            migrate_queue(&db::default_connection()?).await?;
 
             Onboard { user_id: 3 }.start().await?;
             BookTrip { trip_id: 4 }.start().await
@@ -1404,8 +1409,7 @@ mod database {
             .await;
         run.assert_completed_with("pro");
 
-        // A resume that arrives first is kept when the start claims the token, and a rolled-back
-        // one is never made...
+        // A claimed token keeps an early resume, and a rolled-back resume is never made...
         let early = app.workflow(Onboard { user_id: 2 }).claim("users.2.subscribed").await;
         app.scope(async || {
             let rolled_back: laravel::Result<()> = db::transaction(async |_| {
@@ -1618,13 +1622,7 @@ mod database {
 
         let id = app
             .scope(async || {
-                let connection = db::default_connection()?;
-                migrate(&connection).await?;
-                connection.query(create_table(connection.driver())).statement().await?;
-                connection
-                    .query(create_failed_table(connection.driver()))
-                    .statement()
-                    .await?;
+                migrate_queue(&db::default_connection()?).await?;
 
                 FencedRun.start().await
             })

@@ -495,19 +495,6 @@ pub enum Source {
     MariaDb(sqlx::mysql::MySqlConnectOptions),
 }
 
-impl Source {
-    /// Returns whether this source names a MariaDB server rather than a MySQL one.
-    #[doc(hidden)]
-    pub fn is_mariadb(&self) -> bool {
-        #[cfg(feature = "database-mysql")]
-        if matches!(self, Self::MariaDb(_)) {
-            return true;
-        }
-
-        matches!(self, Self::Url(url) if url.starts_with("mariadb:"))
-    }
-}
-
 impl fmt::Debug for Source {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let variant = match self {

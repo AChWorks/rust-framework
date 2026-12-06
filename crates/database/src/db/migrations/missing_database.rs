@@ -4,8 +4,9 @@
 use std::path::Path;
 
 use crate::config::database::{ConnectionConfig, Host, Source};
+use crate::db::backend::Sealed as _;
 use crate::db::sqlx::{self, AssertSqlSafe};
-use crate::db::{AnyConnection, Backend, DatabaseManager, Driver};
+use crate::db::{AnyConnection, DatabaseManager, Driver};
 use crate::{Error, Result};
 
 /// A PostgreSQL or MySQL database that a connection names but that doesn't exist, with what
@@ -40,7 +41,7 @@ impl MissingDatabase {
             return Ok(None);
         }
 
-        // The writer's URL, or a test's own database, replaces the source. The writer's addresses stay.
+        // The writer's URL, or a test's own database, replaces the source. The writer's addresses stay...
         let source = connection.writer_source();
         let mut server = connection.configuration().clone();
         if let Some(write) = server.write.as_mut() {
@@ -53,15 +54,15 @@ impl MissingDatabase {
         let (name, source) = match connection.driver() {
             #[cfg(feature = "database-postgres")]
             Driver::Postgres => {
-                let options = <sqlx::Postgres as Backend>::options(&source, Path::new(""), None)?;
+                let options = sqlx::Postgres::options(&source, Path::new(""), None)?;
                 let name = database_name(options.get_database())?;
                 (name, Source::Postgres(options.database("postgres")))
             }
             #[cfg(feature = "database-mysql")]
             Driver::MySql | Driver::MariaDb => {
-                let options = <sqlx::MySql as Backend>::options(&source, Path::new(""), None)?;
+                let options = sqlx::MySql::options(&source, Path::new(""), None)?;
                 let name = database_name(options.get_database())?;
-                // Every MySQL and MariaDB account can open `information_schema`.
+                // Every MySQL and MariaDB account can open `information_schema`...
                 (name, Source::MySql(options.database("information_schema")))
             }
             _ => unreachable!("only PostgreSQL and MySQL report a missing database"),

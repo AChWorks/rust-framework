@@ -2,7 +2,7 @@
 
 use std::borrow::Borrow;
 use std::panic::Location;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use futures_util::TryStreamExt;
 use futures_util::future::BoxFuture;
@@ -12,10 +12,10 @@ use super::relation::load_all;
 use super::{Column, ComparableTo, InlineColumn, Loader, Model, ModelNotFound, QueryTable, Timestamps};
 use crate::Result;
 use crate::db::{
-    AnyRow, Builder, ColumnName, Condition, Decode, Expr, ExprKind, IntoColumn, IntoExpr, MultipleRecordsFound,
-    RecordNotFound, col,
+    AnyRow, Builder, ColumnName, Condition, Decode, Expr, ExprKind, IntoColumn, IntoExpr, MultipleRecordsFound, On,
+    RecordNotFound, Source, col, read,
 };
-use crate::db::{On, Source, read};
+use crate::error::ErrorInternals as _;
 use crate::pagination::{CursorPaginator, Paginate, Paginator, SimplePaginator};
 
 /// Returns a new query of `M` on the model's connection.
@@ -73,12 +73,12 @@ impl __Connection {
 /// their writes go to the same connection.
 #[doc(hidden)]
 pub fn __is<M: Model>(model: &M, other: &M) -> bool {
-    let connection = |model: &M| model.__connection().name().or(M::META.connection).map(str::to_owned);
-    let same_connection = match (connection(model), connection(other)) {
+    let left = model.__connection().name().or(M::META.connection);
+    let right = other.__connection().name().or(M::META.connection);
+    let same_connection = match (left, right) {
         (Some(name), Some(other)) => name == other,
         (None, None) => true,
-        // A model that a cache or a request deserialized doesn't know its connection, so its writes
-        // go to the default one...
+        // A deserialized model doesn't know its connection, so its writes go to the default...
         (Some(name), None) | (None, Some(name)) => name == crate::db::manager().default_connection_name(),
     };
     same_connection && M::META.key.get(model) == M::META.key.get(other)
@@ -295,13 +295,17 @@ impl<M: Model> Builder<M> {
             move |page| {
                 Box::pin(async move {
                     let prepared = prepared_rows(&page, location)?;
-                    *store.lock().unwrap() = Some(prepared.plan);
+                    *store.lock().unwrap_or_else(PoisonError::into_inner) = Some(prepared.plan);
                     prepared.rows.into_query().select().await
                 })
             },
             move |rows| {
                 Box::pin(async move {
-                    let plan = plan.lock().unwrap().take().unwrap_or_default();
+                    let plan = plan
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .take()
+                        .unwrap_or_default();
                     let models = rows
                         .iter()
                         .map(|row| hydrate_row(row, read(row, connection.as_ref())?, &plan.inlined, location))
@@ -581,12 +585,10 @@ fn hydrate_row<M>(
 
 /// Selects `M`'s columns first in `query`.
 fn with_model_columns<M: Model>(mut query: Builder) -> Builder {
-    // Qualified, because a joined table's columns would replace the model's columns of the same
-    // names, such as `id`. Columns from `add_select` follow the model's.
-    //
-    // Named rather than `table.*`, so a column that a migration adds while the application runs
-    // doesn't change the result of a statement a connection has already prepared. PostgreSQL
-    // refuses to run such a statement ("cached plan must not change result type").
+    // Qualified, because a joined table's columns would replace the model's columns of the same...
+    // names, such as `id`. Named rather than `table.*`, so a column that a migration adds while...
+    // the application runs doesn't change a statement a connection already prepared, which...
+    // PostgreSQL refuses to run ("cached plan must not change result type")...
     let table = M::META.table;
     let columns = M::META
         .columns

@@ -22,8 +22,7 @@ use crate::queue::ParseIdError;
 pub struct RunId(uuid::Uuid);
 
 impl RunId {
-    #[doc(hidden)]
-    pub fn generate() -> Self {
+    pub(crate) fn generate() -> Self {
         Self(crate::str::uuid7())
     }
 }

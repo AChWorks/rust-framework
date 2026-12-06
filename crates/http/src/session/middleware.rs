@@ -37,7 +37,7 @@ const BROWSER_COOKIE_LIMIT: usize = 4096;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StartSession;
 
-pub enum Backend {
+pub(super) enum Backend {
     Cookie,
     Store(Box<dyn ErasedStore>),
 }
@@ -178,8 +178,8 @@ impl Backend {
                     .write(&saved.id, payload, lifetime, &identity, saved.write)
                     .await?;
 
-                // The password fingerprint already logs the other sessions out, so a failure here leaves them
-                // stored but unusable...
+                // The password fingerprint already logs the other sessions out...
+                // so a failure here leaves them stored but unusable...
                 if let Some(user_id) = &saved.destroy_others
                     && let Err(error) = store.destroy_others(user_id, &saved.id).await
                 {
@@ -208,10 +208,9 @@ impl Backend {
                     expires: now().saturating_add(lifetime.as_secs()),
                 };
                 let value = serde_json::to_string(&payload)?;
-                let encrypted = match encrypter {
-                    Some(encrypter) => Some(ensure_browsers_keep(&config.session.cookie, &value, encrypter, config)?),
-                    None => None,
-                };
+                let encrypted = encrypter
+                    .map(|encrypter| ensure_browsers_keep(&config.session.cookie, &value, encrypter, config))
+                    .transpose()?;
 
                 Ok((value, encrypted))
             }

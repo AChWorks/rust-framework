@@ -141,7 +141,7 @@ async fn named_connections_are_isolated_and_concurrent_lookups_share_a_pool() ->
     let manager = app.resolve::<DatabaseManager>().await;
     let primary = manager.default_connection()?.typed::<Sqlite>()?;
     let another = manager.connection("primary")?.typed::<Sqlite>()?;
-    // Each pool holds one in-memory database, so `another` sees the table only through the same pool.
+    // Each pool holds one in-memory database, so `another` sees the table only through the same pool...
     let (first, second) = tokio::join!(
         primary.query("SELECT 1").scalar::<i64>(),
         another.query("SELECT 1").scalar::<i64>()

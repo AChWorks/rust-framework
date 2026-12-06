@@ -323,9 +323,9 @@ async fn nested_transactions_are_savepoints_and_concurrent_ones_fail_without_han
             .collect::<laravel::Result<_>>()?;
         assert_eq!(ids, [1, 3]);
 
-        // A second `join!` branch would nest inside the first branch's savepoint. It fails with an error
-        // that names the fix, and the first branch and the transaction carry on. Each branch yields inside its
-        // savepoint, because under load SQLite can answer every statement before the branch would wait, so the
+        // A second `join!` branch would nest inside the first branch's savepoint. It fails with an error...
+        // that names the fix, and the first branch and the transaction carry on. Each branch yields inside its...
+        // savepoint, because under load SQLite can answer every statement before the branch would wait, so the...
         // first branch would finish before the second one starts...
         let nested = || {
             db::transaction(async |_| {
@@ -415,7 +415,7 @@ async fn work_beside_a_nested_transactions_closure_fails_instead_of_rolling_back
         })
         .await?;
 
-        // Both writes would have run inside the other branch's savepoint and rolled back with it,
+        // Both writes would have run inside the other branch's savepoint and rolled back with it,...
         // while reporting success...
         for result in results {
             let error = result.expect_err("a write beside a nested transaction's closure fails");
@@ -543,7 +543,7 @@ async fn native_access_and_the_outside_transaction_opt_out() -> laravel::Result<
                 assert_eq!(rows, Some(0), "a typed handle keeps the opt-out");
                 assert_eq!(count("sources").await?, 1);
 
-                // SQLite allows one writer, so a write beside the transaction waits for it, and the
+                // SQLite allows one writer, so a write beside the transaction waits for it, and the...
                 // error says why...
                 let error = outside
                     .query("INSERT INTO sources (id) VALUES (2)")
@@ -607,7 +607,7 @@ async fn a_dropped_savepoint_leaves_the_outer_transaction_usable() -> laravel::R
         create_tables().await?;
         db::transaction(async |tx| {
             db::query!(tx, "INSERT INTO sources (id) VALUES (0)").insert().await?;
-            // SQLite's driver rolls a dropped savepoint back later, on its worker thread, so repeat
+            // SQLite's driver rolls a dropped savepoint back later, on its worker thread, so repeat...
             // to catch the outer transaction's next query arriving first...
             for id in 1..=200 {
                 let failed: laravel::Result<()> = async {
@@ -639,7 +639,7 @@ async fn after_commit_work_runs_exactly_when_a_canceled_transaction_committed() 
 
     app.scope(async || {
         create_tables().await?;
-        // Stop waiting for the transaction after a growing number of polls, so some stops land in
+        // Stop waiting for the transaction after a growing number of polls, so some stops land in...
         // its commit...
         for id in 0..300_i64 {
             let ran = Arc::clone(&ran);

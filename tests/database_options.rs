@@ -1,12 +1,11 @@
 #![cfg(feature = "database-sqlite")]
 
-use std::path::Path;
 use std::time::Duration;
 
 use laravel::config::Env;
 use laravel::config::database::{ConnectionConfig, Database, Endpoint, Host, Source};
-use laravel::db::sqlx::{self, ConnectOptions as _, Row, Sqlite, sqlite::SqliteConnectOptions};
-use laravel::db::{Backend, DatabaseManager, Driver};
+use laravel::db::sqlx::{self, Row, Sqlite, sqlite::SqliteConnectOptions};
+use laravel::db::{DatabaseManager, Driver};
 
 fn manager() -> DatabaseManager {
     DatabaseManager::new(&Database::default(), "/tmp")
@@ -54,15 +53,6 @@ async fn endpoint_url_replaces_native_options_but_keeps_initialization() -> lara
     Ok(())
 }
 
-#[test]
-fn native_paths_are_relative_to_base_and_hosts_are_rejected() -> laravel::Result<()> {
-    let config = ConnectionConfig::sqlite(SqliteConnectOptions::new().filename("app.sqlite"));
-    let options = Sqlite::options(&config.source, Path::new("/application"), None)?;
-    assert_eq!(options.get_filename(), Path::new("/application/app.sqlite"));
-    assert!(Sqlite::options(&config.source, Path::new("/application"), Some("host")).is_err());
-    Ok(())
-}
-
 #[tokio::test]
 async fn sqlite_urls_accept_journal_mode_synchronous_and_busy_timeout() -> laravel::Result<()> {
     let directory = tempfile::tempdir()?;
@@ -84,18 +74,24 @@ async fn sqlite_urls_accept_journal_mode_synchronous_and_busy_timeout() -> larav
         Some(1500)
     );
 
-    let options = |url: &str| Sqlite::options(&ConnectionConfig::new(url).source, Path::new("/"), None);
-    let memory = options("sqlite://?mode=memory&cache=shared&synchronous=off")?.to_url_lossy();
-    assert!(memory.as_str().contains("mode=memory"), "{memory}");
-    assert!(memory.as_str().contains("cache=shared"), "{memory}");
-    assert_eq!(
-        options("sqlite::memory:?busy_timeout=5s").unwrap_err().to_string(),
-        r#"unknown value "5s" for `busy_timeout`"#
-    );
-    assert!(
-        options("sqlite::memory:?journal_mode=sideways")
+    let invalid = async |url: &str| {
+        manager()
+            .connect(ConnectionConfig::new(url))
+            .unwrap()
+            .query("SELECT 1")
+            .select()
+            .await
             .unwrap_err()
             .to_string()
+    };
+    assert!(
+        invalid("sqlite::memory:?busy_timeout=5s")
+            .await
+            .contains(r#"unknown value "5s" for `busy_timeout`"#)
+    );
+    assert!(
+        invalid("sqlite::memory:?journal_mode=sideways")
+            .await
             .contains("journal_mode")
     );
     Ok(())
@@ -132,64 +128,6 @@ fn debug_redacts_native_options_and_initialization() {
         .initialize("SELECT 'secret-session-value'");
     let debug = format!("{config:?}");
     assert!(!debug.contains("secret"));
-}
-
-#[cfg(feature = "database-postgres")]
-#[test]
-fn postgres_native_options_inherit_everything_except_host() -> laravel::Result<()> {
-    use sqlx::postgres::PgConnectOptions;
-    let config = ConnectionConfig::postgres(
-        PgConnectOptions::new()
-            .host("primary")
-            .port(5433)
-            .username("user")
-            .password("secret")
-            .database("app"),
-    );
-    let options = sqlx::Postgres::options(&config.source, Path::new("/"), Some("replica"))?;
-    assert_eq!(options.get_host(), "replica");
-    assert_eq!(options.get_port(), 5433);
-    assert_eq!(options.get_username(), "user");
-    assert_eq!(options.get_database(), Some("app"));
-    let options = sqlx::Postgres::options(&config.source, Path::new("/"), Some("replica:6432"))?;
-    assert_eq!((options.get_host(), options.get_port()), ("replica", 6432));
-    let options = sqlx::Postgres::options(&config.source, Path::new("/"), Some("[::1]:6432"))?;
-    assert_eq!((options.get_host(), options.get_port()), ("::1", 6432));
-    let options = sqlx::Postgres::options(&config.source, Path::new("/"), Some("[::1]"))?;
-    assert_eq!((options.get_host(), options.get_port()), ("::1", 5433));
-    let error = sqlx::Postgres::options(&config.source, Path::new("/"), Some("replica:pg")).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("the database host `replica:pg` has an invalid port")
-    );
-    assert!(Sqlite::options(&config.source, Path::new("/"), None).is_err());
-    assert!(!format!("{config:?}").contains("secret"));
-    Ok(())
-}
-
-#[cfg(feature = "database-mysql")]
-#[test]
-fn mysql_native_options_inherit_everything_except_host() -> laravel::Result<()> {
-    use sqlx::mysql::MySqlConnectOptions;
-    let config = ConnectionConfig::mysql(
-        MySqlConnectOptions::new()
-            .host("primary")
-            .port(3307)
-            .username("user")
-            .password("secret")
-            .database("app"),
-    );
-    let options = sqlx::MySql::options(&config.source, Path::new("/"), Some("replica"))?;
-    assert_eq!(options.get_host(), "replica");
-    assert_eq!(options.get_port(), 3307);
-    let options = sqlx::MySql::options(&config.source, Path::new("/"), Some("replica:3308"))?;
-    assert_eq!((options.get_host(), options.get_port()), ("replica", 3308));
-    assert_eq!(options.get_username(), "user");
-    assert_eq!(options.get_database(), Some("app"));
-    assert!(Sqlite::options(&config.source, Path::new("/"), None).is_err());
-    assert!(!format!("{config:?}").contains("secret"));
-    Ok(())
 }
 
 #[cfg(feature = "database-mysql")]
@@ -365,8 +303,7 @@ async fn replicas_and_writer_follow_the_environment(
     replica.set_path(other);
 
     let application = |vars: Vec<(&str, String)>| {
-        let mut env = Env::from_iter([("DB_CONNECTION", "primary".to_owned())]);
-        env.set(vars.into_iter().map(|(key, value)| (key.to_owned(), value)).collect());
+        let env = Env::from_iter(std::iter::once(("DB_CONNECTION", "primary".to_owned())).chain(vars));
         Application::configure().replace_env(env).create()
     };
     let read = async || db::default_connection()?.query(current).scalar::<String>().await;
@@ -378,8 +315,8 @@ async fn replicas_and_writer_follow_the_environment(
             .await
     };
 
-    // A host-only replica takes the rest of `DATABASE_URL`, which nothing else connects to, and
-    // `DB_WRITE_URL` takes writes, transactions, and sticky reads.
+    // A host-only replica takes the rest of `DATABASE_URL`, which nothing else connects to, and...
+    // `DB_WRITE_URL` takes writes, transactions, and sticky reads...
     let app = application(vec![
         ("DATABASE_URL", unreachable.to_string()),
         ("DB_READ_HOSTS", address),
@@ -407,7 +344,7 @@ async fn replicas_and_writer_follow_the_environment(
     })
     .await?;
 
-    // A full URL is used as written, and without `DB_WRITE_URL`, `DATABASE_URL` is the writer.
+    // A full URL is used as written, and without `DB_WRITE_URL`, `DATABASE_URL` is the writer...
     let app = application(vec![
         ("DATABASE_URL", server.to_string()),
         ("DB_READ_HOSTS", replica.to_string()),

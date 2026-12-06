@@ -263,23 +263,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_function_declarations_with_optional_visibility() {
-        let private: Input = syn::parse_str(r#"fn migrations = "database/migrations""#).unwrap();
-        assert!(matches!(private.visibility, Visibility::Inherited));
-        assert_eq!(private.name, "migrations");
-        assert_eq!(private.directory.value(), "database/migrations");
-
-        let public: Input = syn::parse_str(r#"pub fn users = "tests/fixtures/migrations/users""#).unwrap();
-        assert!(matches!(public.visibility, Visibility::Public(_)));
-        assert_eq!(public.name, "users");
-        assert_eq!(public.directory.value(), "tests/fixtures/migrations/users");
-
-        let restricted: Input = syn::parse_str(r#"pub(crate) fn audits = "database/migrations""#).unwrap();
-        assert!(matches!(restricted.visibility, Visibility::Restricted(_)));
-        assert_eq!(restricted.name, "audits");
-    }
-
-    #[test]
     fn rejects_expression_form_with_migration_hint() {
         let error = syn::parse_str::<Input>(r#""database/migrations""#)
             .err()

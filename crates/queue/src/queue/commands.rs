@@ -227,7 +227,7 @@ fn write(
 
 /// One line per attempt: the job's name, how it ended, and how long it ran, with the error below.
 fn report(processed: &Processed, console: &mut Console) {
-    // Failures are reported to the logs, so `--quiet` hides every job line.
+    // Failures are reported to the logs, so `--quiet` hides every job line...
     if console.is_quiet() {
         return;
     }

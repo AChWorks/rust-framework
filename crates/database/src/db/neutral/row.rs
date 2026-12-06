@@ -10,7 +10,9 @@ use ulid::Ulid;
 use uuid::Uuid;
 
 use crate::Result;
-use crate::numeric::{Decimal, DecimalInternals as _};
+use crate::numeric::Decimal;
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+use crate::numeric::DecimalInternals as _;
 
 use super::super::Json;
 use super::temporal;
@@ -104,10 +106,9 @@ macro_rules! tuple_from_row {
                 let expected = [$($index),+].len();
                 if row.len() != expected {
                     return Err(crate::error::fail(format!(
-                            "a database query mapped to a tuple must return one column per element, {expected} expected and {} returned",
-                            row.len()
-                        ),
-                    ));
+                        "a database query mapped to a tuple must return one column per element, {expected} expected and {} returned",
+                        row.len()
+                    )));
                 }
                 Ok(($(row.try_get::<$item>(ColumnIndex::Position($index))?,)+))
             }
@@ -365,8 +366,8 @@ impl Decode for i64 {
                 if type_name == "DECIMAL" {
                     return whole(&Decimal::decode(row, index)?);
                 }
-                // SQLx has no Rust type for YEAR, which MySQL 8.4 reports for `year(..)`. It
-                // arrives as a two-byte integer.
+                // SQLx has no Rust type for YEAR, which MySQL 8.4 reports for `year(..)`. It...
+                // arrives as a two-byte integer...
                 if type_name == "YEAR" {
                     return native_row
                         .try_get_unchecked::<u16, _>(index)
@@ -618,8 +619,8 @@ temporal!(
     temporal::mysql_time,
     temporal::sqlite::decode_time
 );
-// A date and time column with a time zone and one without both decode into `DateTime` and
-// `Timestamp`. SQLx runs every connection in UTC, so a value without a time zone is a UTC time.
+// A date and time column with a time zone and one without both decode into `DateTime` and...
+// `Timestamp`. SQLx runs every connection in UTC, so a value without a time zone is a UTC time...
 temporal!(
     DateTime,
     time::PrimitiveDateTime,
@@ -711,9 +712,9 @@ fn postgres_decimal_with_scale(
     if bytes.len() < 8 {
         return value;
     }
-    // PostgreSQL's binary NUMERIC header is [ndigits: u16, weight: i16, sign: u16, dscale: i16].
-    // sqlx decodes base-10000 digit groups without applying dscale, padding fractional values to
-    // multiples of 4 digits and stripping trailing fractional zeros from whole values.
+    // PostgreSQL's binary NUMERIC header is [ndigits: u16, weight: i16, sign: u16, dscale: i16]...
+    // sqlx decodes base-10000 digit groups without applying dscale, padding fractional values to...
+    // multiples of 4 digits and stripping trailing fractional zeros from whole values...
     let dscale = i16::from_be_bytes([bytes[6], bytes[7]]);
     if dscale < 0 {
         return value;

@@ -499,7 +499,7 @@ impl Recording {
                 .iter()
                 .find(|(pattern, _)| matches(pattern, request.url()))
                 .map(|(_, handler)| handler.clone());
-            let allowed = state.allowed.iter().any(|pattern| matches(pattern, request.url()));
+            let allowed = handler.is_none() && state.allowed.iter().any(|pattern| matches(pattern, request.url()));
 
             (handler, allowed, state.prevent_stray_requests)
         };

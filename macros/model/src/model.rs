@@ -231,7 +231,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                     }
                 })
                 .collect();
-            // A mark's error leaves the model declared, so the code that uses it reports nothing more.
+            // A mark's error leaves the model declared, so the code that uses it reports nothing more...
             Some(
                 crate::search::expand(name, vis, &table, searchable, &marked, key)
                     .unwrap_or_else(syn::Error::into_compile_error),
@@ -358,7 +358,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
         });
     }
     let required = required(&columns, &embeds, &relations, key);
-    // A `creating` hook may set the columns that a create leaves out, so `create!` checks none.
+    // A `creating` hook may set the columns that a create leaves out, so `create!` checks none...
     let create_required = if options.hooks {
         quote!(::core::option::Option::None)
     } else {

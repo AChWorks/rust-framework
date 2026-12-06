@@ -192,7 +192,7 @@ impl<DB: Backend> Connection<DB> {
     }
 
     /// Acquire from `side`'s pools. A lost connection replaces the pools and closes the old ones,
-    /// which fails every wait on them, so a closed wait moves to the new pools...
+    /// which fails every wait on them, so a closed wait moves to the new pools.
     ///
     /// [`Backend::acquire_from`] calls it, so it's compiled in this crate once per backend.
     pub(super) async fn acquire_from_pools(&self, side: Side<'_>) -> Result<Lease<DB>> {
@@ -529,7 +529,7 @@ impl<DB: Backend> Connection<DB> {
         self.entry.before_transaction(0)?;
         let pinned = super::transaction::share(self.lease().await?);
         let off = super::transaction::ForeignKeysOff::turn_off(&pinned).await?;
-        // Erased like the transactions `Backend::begin_root` begins.
+        // Erased like the transactions `Backend::begin_root` begins...
         let begun: futures_util::future::BoxFuture<'_, Result<Transaction<'static, DB>>> =
             Box::pin(Transaction::new(self.clone(), pinned, None));
         Ok((begun.await?, off))

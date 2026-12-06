@@ -260,9 +260,10 @@ async fn transaction_lock_contract(app: &Application) -> laravel::Result<()> {
 
 /// A counter incremented inside a transaction sees the latest value, even when another connection
 /// changed it after the transaction's snapshot. A snapshot read would retry the increment forever.
-#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+///
 /// MariaDB 11.6+ refuses a locking read of a row changed since the transaction's snapshot, so there
 /// the transaction retries, and its second attempt reads the changed row.
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
 async fn transaction_increment_contract() -> laravel::Result<()> {
     let connection = db::default_connection()?;
     let mariadb = matches!(connection.driver(), Driver::MySql | Driver::MariaDb)

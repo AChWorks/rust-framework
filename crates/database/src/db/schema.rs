@@ -38,6 +38,7 @@ use crate::db::identifier::TableName;
 use crate::db::sqlx::AssertSqlSafe;
 use crate::db::transaction::ManagedTransaction;
 use crate::db::{AnyConnection, AnyQuery, AnyTransaction, Driver};
+use crate::error::ErrorInternals as _;
 
 pub use self::blueprint::{
     Blueprint, ColumnDefinition, DropColumns, ForeignColumns, ForeignKeyDefinition, IndexDefinition, IntoColumns,
@@ -514,9 +515,9 @@ async fn sqlite_steps(
     location: &'static Location<'static>,
     steps: Vec<Step>,
 ) -> Result<()> {
-    // A connection resolves `rename column` and `drop column` against the schema it read last,
-    // which lacks columns other connections added since. Reading `sqlite_master` first makes
-    // SQLite check the schema version and reload a stale schema.
+    // A connection resolves `rename column` and `drop column` against the schema it read last...
+    // which lacks columns other connections added since. Reading `sqlite_master` first makes...
+    // SQLite check the schema version and reload a stale schema...
     tx.query("select count(*) from sqlite_master".into())
         .at(location)
         .scalar::<i64>()

@@ -35,7 +35,7 @@ use crate::clock::exact_duration;
 /// The request's `Debug` output leaves out values that may hold secrets. It omits the
 /// `Authorization`, `Proxy-Authorization`, and `Cookie` headers, the credentials and query
 /// strings of its URLs, and the values of its query and URL parameters.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 #[must_use = "a pending request does nothing unless it's awaited"]
 pub struct PendingRequest {
     pub(super) client: Option<Arc<Client>>,
@@ -60,25 +60,7 @@ pub struct PendingRequest {
 impl PendingRequest {
     /// A `GET` request without a URL, to configure as a template.
     pub fn new() -> Self {
-        Self {
-            client: None,
-            configure_transport: Vec::new(),
-            method: Method::GET,
-            base_url: None,
-            url: None,
-            query: Vec::new(),
-            url_parameters: None,
-            headers: HeaderMap::new(),
-            payload: Payload::Empty,
-            attachments: Vec::new(),
-            timeout: None,
-            total_timeout: Duration::ZERO,
-            retry: None,
-            retry_when: None,
-            ensure_successful: false,
-            redact_url: false,
-            invalid: None,
-        }
+        Self::default()
     }
 
     /// The request's method, for inspecting it in a [`Client::before_sending`] hook.
@@ -684,13 +666,13 @@ fn text_pairs(value: impl Serialize) -> Result<Vec<(String, String)>, String> {
 }
 
 fn pair(item: Value) -> Result<(Value, Value), String> {
-    match item {
-        Value::Array(pair) if pair.len() == 2 => {
-            let [key, value] = <[Value; 2]>::try_from(pair).expect("the pair has two items");
-            Ok((key, value))
-        }
-        _ => Err("expected pairs, such as `[(\"page\", 2)]`".to_owned()),
+    if let Value::Array(pair) = item
+        && let Ok([key, value]) = <[Value; 2]>::try_from(pair)
+    {
+        return Ok((key, value));
     }
+
+    Err("expected pairs, such as `[(\"page\", 2)]`".to_owned())
 }
 
 fn scalar(value: &Value) -> Option<String> {
@@ -699,12 +681,6 @@ fn scalar(value: &Value) -> Option<String> {
         Value::Number(number) => Some(number.to_string()),
         Value::Bool(boolean) => Some(boolean.to_string()),
         _ => None,
-    }
-}
-
-impl Default for PendingRequest {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

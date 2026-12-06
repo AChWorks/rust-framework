@@ -18,6 +18,7 @@ use super::relation::load_all;
 use super::{Column, ComparableTo, Model, ModelNotFound};
 use crate::Result;
 use crate::db::{AnyRow, Builder, Expr, FromRow, IntoExpr, Selection, Values, col};
+use crate::error::ErrorInternals as _;
 use crate::pagination::{Paginate, Paginator, SimplePaginator};
 use crate::time::{Timestamp, ZonedDateTime};
 use crate::validation::Sometimes;
@@ -290,8 +291,7 @@ impl<J> JoinValues<J> {
     /// Sets `column` to `value`, for a [`Fill`](super::Fill) struct's field.
     #[doc(hidden)]
     pub fn __set<T>(&mut self, column: Column<J, T>, value: impl IntoJoinValue<T>) {
-        let values = std::mem::replace(&mut self.values, Values::new());
-        self.values = values.set(column.name(), value.__value());
+        self.values = std::mem::take(&mut self.values).set(column.name(), value.__value());
     }
 
     /// Sets `column` to the value of a [`Sometimes`] field when the request sent the field, and

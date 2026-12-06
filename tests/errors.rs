@@ -410,7 +410,13 @@ async fn failures_can_be_reported_without_failing_the_request() {
 
 #[test]
 fn reporting_outside_the_application_logs_the_error() {
+    let (lines, _guard) = crate::support::Lines::capture();
+
     laravel::report(std::io::Error::other("no application here"));
+
+    let report = lines.report();
+    assert_eq!(report["fields"]["message"], "no application here");
+    assert_eq!(report["fields"]["type"], type_name::<std::io::Error>());
 }
 
 #[tokio::test]

@@ -2,10 +2,10 @@ use std::any::TypeId;
 use std::fmt;
 use std::panic::Location;
 
-use super::handler::{Handler, HandlerId};
 use axum::routing::{MethodFilter, MethodRouter};
 use http::{Method, StatusCode};
 
+use super::handler::{Handler, HandlerId};
 use super::redirect;
 use super::resource::{Resource, ResourceRoutes};
 use super::table::{CurrentRoute, Group};

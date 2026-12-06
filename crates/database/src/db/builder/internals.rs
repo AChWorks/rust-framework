@@ -85,30 +85,23 @@ pub trait BuilderInternals {
 
 impl ConditionInternals for Condition {
     fn column_test(&self) -> Option<ColumnTest<'_>> {
-        let (column, test) = match &self.0 {
-            ConditionKind::Typed(condition, _) => return condition.column_test(),
-            ConditionKind::Compare(column, operator, Expr(ExprKind::Value(value))) => {
+        let (condition, negated) = match &self.0 {
+            ConditionKind::Not(condition) => (&**condition, true),
+            _ => (self, false),
+        };
+        let (column, test) = match &condition.0 {
+            ConditionKind::Typed(condition, _) if !negated => return condition.column_test(),
+            ConditionKind::Compare(column, operator, Expr(ExprKind::Value(value))) if !negated => {
                 (column, Test::Compare(*operator, value))
             }
-            ConditionKind::Null(column) => (column, Test::Null { negated: false }),
+            ConditionKind::Null(column) => (column, Test::Null { negated }),
             ConditionKind::In(column, List::Items(items)) => (
                 column,
                 Test::In {
                     values: values(items)?,
-                    negated: false,
+                    negated,
                 },
             ),
-            ConditionKind::Not(condition) => match &condition.0 {
-                ConditionKind::Null(column) => (column, Test::Null { negated: true }),
-                ConditionKind::In(column, List::Items(items)) => (
-                    column,
-                    Test::In {
-                        values: values(items)?,
-                        negated: true,
-                    },
-                ),
-                _ => return None,
-            },
             _ => return None,
         };
         let (qualifiers, column) = named(column)?;

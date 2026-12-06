@@ -385,7 +385,7 @@ async fn background_dispatch_queues_listeners_once_the_transaction_commits() {
             .collect()
     }
 
-    // The jobs live on their own connection, so the test can read them while the order's
+    // The jobs live on their own connection, so the test can read them while the order's...
     // transaction is open...
     let directory = crate::support::TempDir::new("background-queued-listeners");
     let orders_url = format!("sqlite://{}?mode=rwc", directory.join("orders.sqlite").display());
