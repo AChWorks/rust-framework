@@ -219,9 +219,9 @@ impl<'c, DB: Backend> Query<'c, DB> {
         self.source.entry().config.time_precision
     }
 
-    /// The name of the connection the query runs on.
-    pub(crate) fn connection_name(&self) -> Arc<str> {
-        self.source.entry().name.as_str().into()
+    /// The provenance of the connection the query runs on.
+    pub(crate) fn read_connection(&self) -> crate::model::__Connection {
+        self.source.entry().read_connection()
     }
 
     /// Bind `value` to the next placeholder, and show its `Debug` output to query listeners and in

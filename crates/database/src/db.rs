@@ -390,6 +390,7 @@ pub use sqlx::types::Json;
 struct Entry {
     id: u64,
     name: String,
+    on_demand: bool,
     config: ConnectionConfig,
     base_path: PathBuf,
     pools: Mutex<Arc<Pools>>,
@@ -403,7 +404,7 @@ impl Entry {
     /// name's identity when its definition changes, so a transaction open on it keeps its queries.
     fn new(
         id: Option<u64>,
-        name: String,
+        name: Option<String>,
         config: ConnectionConfig,
         manager: &DatabaseManager,
         mode: Mode,
@@ -413,7 +414,8 @@ impl Entry {
         let pools = Pools::new(mode, &config);
         Arc::new(Self {
             id: id.unwrap_or_else(|| NEXT_ID.fetch_add(1, Ordering::Relaxed)),
-            name,
+            on_demand: name.is_none(),
+            name: name.unwrap_or_else(|| "on-demand".to_owned()),
             config,
             base_path: manager.base_path.clone(),
             pools: Mutex::new(Arc::new(pools)),
@@ -421,6 +423,11 @@ impl Entry {
             global_diagnostics: Arc::clone(&manager.diagnostics),
             lifecycle: Arc::clone(&manager.lifecycle),
         })
+    }
+
+    /// The provenance a model remembers after reading a row.
+    fn read_connection(&self) -> crate::model::__Connection {
+        crate::model::__Connection::read_from(&self.name, self.on_demand)
     }
 
     /// The dialect of `DB`'s connections. MySQL and MariaDB share a backend, and the source tells
@@ -554,7 +561,7 @@ impl DatabaseManager {
         let old = {
             let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
             let id = registry.connections.get(&name).map(|entry| entry.id);
-            let entry = Entry::new(id, name.clone(), config, self, mode);
+            let entry = Entry::new(id, Some(name.clone()), config, self, mode);
             registry.connections.insert(name, entry)
         };
         drop(old);
@@ -691,7 +698,7 @@ impl DatabaseManager {
     ///
     /// Returns an error when the configuration's driver feature isn't enabled.
     pub fn connect(&self, config: ConnectionConfig) -> Result<AnyConnection> {
-        AnyConnection::new(Entry::new(None, "on-demand".into(), config, self, Mode::Configured))
+        AnyConnection::new(Entry::new(None, None, config, self, Mode::Configured))
     }
 
     /// How a connection named `name` connects: as configured, or as a test's.
@@ -724,7 +731,13 @@ impl DatabaseManager {
         let old = {
             let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
             registry.connections.get_mut(name).map(|entry| {
-                let fresh = Entry::new(Some(entry.id), entry.name.clone(), entry.config.clone(), self, mode);
+                let fresh = Entry::new(
+                    Some(entry.id),
+                    Some(entry.name.clone()),
+                    entry.config.clone(),
+                    self,
+                    mode,
+                );
                 std::mem::replace(entry, fresh)
             })
         };

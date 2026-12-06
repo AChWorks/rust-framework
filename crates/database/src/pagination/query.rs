@@ -97,7 +97,7 @@ impl Builder {
     #[track_caller]
     pub fn cursor_paginate<T: FromRow + Send + 'static>(&self, per_page: u64) -> Paginate<CursorPaginator<T>> {
         let query = self.clone().called_at(self.call_site());
-        let connection = self.connection_name();
+        let connection = query.read_connection();
         super::cursor_paginate(
             query,
             per_page,

@@ -42,19 +42,32 @@ pub(crate) fn on<M: Model>() -> On {
 /// hashing models.
 #[doc(hidden)]
 #[derive(Clone, Debug, Default)]
-pub struct __Connection(Option<Arc<str>>);
+pub struct __Connection {
+    name: Option<Arc<str>>,
+    on_demand: bool,
+}
 
 impl __Connection {
-    #[doc(hidden)]
-    pub fn __read_from(name: &Arc<str>) -> Self {
-        Self(Some(Arc::clone(name)))
+    pub(crate) fn read_from(name: &str, on_demand: bool) -> Self {
+        Self {
+            name: Some(name.into()),
+            on_demand,
+        }
     }
 
-    /// Returns the name of the connection the model was read from, or `None` when the model came
-    /// from the default connection.
+    /// Returns the name of the connection the model was read from, or `None` when its source is
+    /// unknown, such as for a deserialized model. For an on-demand connection this is a diagnostic
+    /// name, not a registered connection name.
     #[doc(hidden)]
     pub fn name(&self) -> Option<&str> {
-        self.0.as_deref()
+        self.name.as_deref()
+    }
+
+    /// Whether the model was read from a connection that has no registered name.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn is_on_demand(&self) -> bool {
+        self.on_demand
     }
 
     /// Moves `query`, a query of a related model, onto this connection.
@@ -62,7 +75,7 @@ impl __Connection {
     /// A query that names its own connection, as a related model's `#[model(connection)]` does,
     /// keeps it.
     pub(crate) fn relate<N>(&self, mut query: Builder<N>) -> Builder<N> {
-        if let (Some(name), On::Default) = (&self.0, &query.on) {
+        if let (Some(name), On::Default) = (&self.name, &query.on) {
             query.on = On::Named(name.to_string());
         }
         query
@@ -120,7 +133,7 @@ pub(crate) fn table_of<M: Model>() -> Builder {
 /// and reloads.
 pub fn query_of<M: Model>(model: &M) -> Builder<M> {
     let mut query = __query::<M>();
-    if let Some(name) = &model.__connection().0 {
+    if let Some(name) = &model.__connection().name {
         query.on = On::Named(name.to_string());
     }
     query
@@ -286,7 +299,7 @@ impl<M: Model> Builder<M> {
             query.select.order_by.push(M::META.key.asc());
         }
         select_joined_orders::<M>(&mut query);
-        let connection = query.connection_name();
+        let connection = query.read_connection();
         let plan: Arc<Mutex<Option<HydratePlan<M>>>> = Arc::new(Mutex::new(None));
         let store = Arc::clone(&plan);
         crate::pagination::cursor_paginate(

@@ -191,6 +191,10 @@ impl AnyConnection {
         dispatch!(self, AnyConnection, connection => connection.entry.base_path.clone())
     }
 
+    pub(crate) fn read_connection(&self) -> crate::model::__Connection {
+        dispatch!(self, AnyConnection, connection => connection.entry.read_connection())
+    }
+
     /// Return the name the connection is registered under, or `on-demand` for one from
     /// [`DatabaseManager::connect`](super::DatabaseManager::connect).
     #[must_use]

@@ -587,7 +587,7 @@ impl Builder {
         let location = Location::caller();
         Box::pin(async_stream::try_stream! {
             let execution = execution?;
-            let connection: Arc<str> = execution.connection.name().into();
+            let connection = execution.connection.read_connection();
             if size == 0 {
                 Err(crate::error::fail("`chunk_by_id` needs a size of at least 1").at(location))?;
             }
@@ -1090,9 +1090,9 @@ impl<M> Builder<M> {
         self.prepare(Statement::Select(&self.select))
     }
 
-    /// The name of the connection the query runs on, when it resolves, for the models it reads.
-    pub(crate) fn connection_name(&self) -> Option<Arc<str>> {
-        self.on.connection().ok().map(|connection| connection.name().into())
+    /// The provenance of the connection the query runs on, when it resolves, for the models it reads.
+    pub(crate) fn read_connection(&self) -> Option<crate::model::__Connection> {
+        self.on.connection().ok().map(|connection| connection.read_connection())
     }
 
     /// Resolve the connection now, so the default connection and scoped overrides at the call site apply.

@@ -14,7 +14,7 @@ use super::{AnyRow, Decode, Value, temporal};
 #[derive(Clone, Debug)]
 pub(crate) struct RowReader {
     location: Option<&'static std::panic::Location<'static>>,
-    connection: Option<std::sync::Arc<str>>,
+    connection: Option<crate::model::__Connection>,
 }
 
 impl RowReader {
@@ -217,7 +217,7 @@ impl<'c> AnyQuery<'c> {
     pub(crate) fn row_reader(&self) -> RowReader {
         RowReader {
             location: dispatch!(self, AnyQuery, query => Some(query.location()), _error => None),
-            connection: dispatch!(self, AnyQuery, query => Some(query.connection_name()), _error => None),
+            connection: dispatch!(self, AnyQuery, query => Some(query.read_connection()), _error => None),
         }
     }
 

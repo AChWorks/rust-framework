@@ -56,19 +56,32 @@ impl<M: Model> Group for Rows<M> {
                 );
             }
 
-            let mut missing: Vec<String> = self
+            let missing: Vec<_> = self
                 .required
                 .iter()
                 .filter(|key| !self.found.contains_key(key))
-                .map(|(_, key)| key.to_string())
                 .collect();
-            missing.sort_unstable();
-            missing.dedup();
             if missing.is_empty() {
                 return Ok(());
             }
 
-            Err(MissingModels::new(M::META.name, missing).into())
+            let mut keys: Vec<_> = missing.iter().map(|(_, key)| key.to_string()).collect();
+            keys.sort_unstable();
+            keys.dedup();
+            let mut error: crate::Error = MissingModels::new(M::META.name, keys).into();
+            if missing.iter().any(|(connection, _)| connection.is_some()) {
+                let mut identities: Vec<_> = missing
+                    .iter()
+                    .map(|(connection, key)| match connection {
+                        Some(name) => format!("connection {name:?}, key {key}"),
+                        None => format!("configured/default connection, key {key}"),
+                    })
+                    .collect();
+                identities.sort_unstable();
+                identities.dedup();
+                error = error.context(format!("missing model identities: {}", identities.join("; ")));
+            }
+            Err(error)
         })
     }
 }
@@ -84,11 +97,18 @@ fn parse<T: serde::de::DeserializeOwned>(stored: Option<serde_json::Value>, name
 }
 
 /// Record `models` without their relationships, as a queue fake reads them back.
-fn record<'a, M: Model>(rows: &mut ModelRows, field: &str, models: impl IntoIterator<Item = &'a M>) {
+fn record<'a, M: Model>(rows: &mut ModelRows, field: &str, models: impl IntoIterator<Item = &'a M>) -> Result<()> {
     let mut connections = Vec::new();
     let group = rows.group::<Rows<M>>();
     for model in models {
-        let connection = model.__connection().name().or(M::META.connection).map(str::to_owned);
+        let origin = model.__connection();
+        if origin.is_on_demand() {
+            return Err(__undecodable(format!(
+                "field `{field}`: `{}` was read from an on-demand database connection with no registered name; register the connection and read the model again, or store the key and load the model in the handler",
+                M::META.name
+            )));
+        }
+        let connection = origin.name().or(M::META.connection).map(str::to_owned);
         group.found.insert(
             (connection.clone(), M::META.key.get(model).clone()),
             model.__without_relations(),
@@ -98,11 +118,12 @@ fn record<'a, M: Model>(rows: &mut ModelRows, field: &str, models: impl IntoIter
     if connections.iter().any(Option::is_some) {
         rows.connections.insert(field.to_owned(), connections);
     }
+    Ok(())
 }
 
 impl<T: __Models> ModelField<T> for Field<T> {
     fn store(&self, value: &T, name: &str, rows: &mut ModelRows) -> Result<serde_json::Value> {
-        record(rows, name, value.models());
+        record(rows, name, value.models())?;
         value.store(|model| key(model, name))
     }
 
@@ -151,7 +172,7 @@ impl<M: Model> DefaultKind<Vec<M>> for ModelKind {
 /// Stored as `{"model": 42}`, and restored by reading the row again.
 impl<M: Model> Queueable for Created<M> {
     fn __store(&self, rows: &mut ModelRows) -> Result<serde_json::Value> {
-        record(rows, "model", [&self.model]);
+        record(rows, "model", [&self.model])?;
         Ok(json!({ "model": key(&self.model, "model")? }))
     }
 
@@ -174,7 +195,7 @@ fn created<M: Model>(stored: serde_json::Value, rows: &mut ModelRows) -> Result<
 /// columns but not their values. The worker reads the row again.
 impl<M: Model> Queueable for Updated<M> {
     fn __store(&self, rows: &mut ModelRows) -> Result<serde_json::Value> {
-        record(rows, "model", [&self.model]);
+        record(rows, "model", [&self.model])?;
         let columns: Vec<_> = self.changes.columns().collect();
 
         Ok(json!({ "model": key(&self.model, "model")?, "changes": columns }))

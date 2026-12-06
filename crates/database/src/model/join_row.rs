@@ -759,7 +759,7 @@ impl<N: Model, J: JoinRow> FromRow for Decoded<N, J> {
         Ok(Self(N::from_row(row)?, J::__from_row(row)?))
     }
 
-    fn __read_from(&mut self, connection: &Arc<str>) {
+    fn __read_from(&mut self, connection: &super::__Connection) {
         self.0.__read_from(connection);
     }
 }

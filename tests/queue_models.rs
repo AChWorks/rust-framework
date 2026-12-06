@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures_util::TryStreamExt as _;
 use laravel::Application;
 use laravel::config::Env;
 use laravel::config::database::ConnectionConfig;
@@ -398,18 +399,102 @@ async fn model_fields_are_stored_as_keys_and_read_again_before_the_job_runs() {
     );
 }
 
-async fn archive_user(directory: &TempDir) -> laravel::Result<User> {
-    let url = format!("sqlite://{}?mode=rwc", directory.join("archive.sqlite").display());
-    db::manager().add_connection("archive", ConnectionConfig::new(url));
-    db::connection("archive")?
+async fn seed_user_connection(connection: &db::AnyConnection, name: &str) -> laravel::Result<()> {
+    connection
         .query("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL)")
         .statement()
         .await?;
-    db::connection("archive")?
-        .query("INSERT INTO users (id, name, email) VALUES (1, 'Archive', 'archive@laravel.com')")
+    connection
+        .query("INSERT INTO users (id, name, email) VALUES (1, ?, 'archive@laravel.com')")
+        .bind(name)
         .statement()
         .await?;
+    Ok(())
+}
+
+async fn archive_user(directory: &TempDir) -> laravel::Result<User> {
+    let url = format!("sqlite://{}?mode=rwc", directory.join("archive.sqlite").display());
+    db::manager().add_connection("archive", ConnectionConfig::new(url));
+    seed_user_connection(&db::connection("archive")?, "Archive").await?;
     db::using_connection("archive", User::query().find_or_fail(1)).await
+}
+
+#[tokio::test]
+async fn an_on_demand_model_cannot_be_queued_as_a_registered_connection() {
+    let (directory, app) = application("queue-models-on-demand").await;
+    let (primary, _, _) = seed(&app).await;
+    app.scope(async || {
+        let config =
+            |name: &str| ConnectionConfig::new(format!("sqlite://{}?mode=rwc", directory.join(name).display()));
+        db::manager().add_connection("on-demand", config("registered.sqlite"));
+        seed_user_connection(&db::connection("on-demand")?, "Registered").await?;
+        let registered = User::query().connection("on-demand").find_or_fail(1).await?;
+
+        let first = db::manager().connect(config("temporary-first.sqlite"))?;
+        let second = db::manager().connect(config("temporary-second.sqlite"))?;
+        seed_user_connection(&first, "First temporary").await?;
+        seed_user_connection(&second, "Second temporary").await?;
+        let raw: User = first.query("SELECT * FROM users").select_one_as().await?.unwrap();
+        let from_builder: User = second.table("users").first().await?.unwrap();
+        let chunks: Vec<Vec<User>> = second.table("users").chunk_by_id(2, "id").try_collect().await?;
+        let page = first.table("users").order_by("id").cursor_paginate::<User>(2).await?;
+        assert_eq!(raw.name, "First temporary");
+        assert_eq!(from_builder.name, "Second temporary");
+        assert_eq!(chunks[0][0].name, "Second temporary");
+        assert_eq!(raw.id, registered.id);
+        assert_eq!(from_builder.id, registered.id);
+
+        let announce = |author| Announce {
+            author,
+            readers: Vec::new(),
+        };
+        for temporary in [raw, from_builder, chunks[0][0].clone(), page.items()[0].clone()] {
+            let error = announce(temporary.clone()).dispatch().await.unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("on-demand database connection with no registered name"),
+                "{error}"
+            );
+            let fake = queue::fake();
+            let error = announce(temporary).dispatch().await.unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("on-demand database connection with no registered name"),
+                "{error}"
+            );
+            fake.assert_nothing_pushed();
+        }
+        {
+            let fake = queue::fake();
+            announce(registered.clone()).dispatch().await?;
+            fake.assert_pushed_where::<Announce>(|job| job.author.name == "Registered");
+        }
+        queue::chain((
+            announce(primary.clone()),
+            SendDigest {
+                user: primary,
+                editor: Some(registered),
+                reviewer: None,
+                posts: Vec::new(),
+                note: "registered".into(),
+            },
+        ))
+        .await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+
+    work(&app).await.assert_successful();
+    assert_eq!(
+        records(&app).await,
+        [
+            "Taylor announced to []",
+            r#"digest for Taylor edited by Some("Registered") reviewed by None: [] (registered)"#
+        ]
+    );
 }
 
 #[tokio::test]
@@ -487,6 +572,41 @@ async fn a_missing_model_does_not_restore_a_row_with_the_same_key_on_another_con
             .await
             .contains(&"models.announce missing models".to_owned())
     );
+}
+
+#[tokio::test]
+async fn missing_models_with_the_same_key_identify_each_database_connection() {
+    let (directory, app) = application("queue-models-missing-identities").await;
+    let (primary, _, _) = seed(&app).await;
+    app.scope(async || {
+        let archived = archive_user(&directory).await?;
+        SendDigest {
+            user: primary,
+            editor: Some(archived),
+            reviewer: None,
+            posts: Vec::new(),
+            note: String::new(),
+        }
+        .dispatch()
+        .await?;
+        for name in ["primary", "archive"] {
+            db::connection(name)?
+                .query("DELETE FROM users WHERE id = 1")
+                .statement()
+                .await?;
+        }
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+
+    work(&app).await.assert_successful();
+    let errors = failed_errors(&app).await;
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("no `User` has the key `1` any more"), "{errors:?}");
+    for name in ["archive", "primary"] {
+        assert!(errors[0].contains(&format!("connection {name:?}, key 1")), "{errors:?}");
+    }
 }
 
 #[tokio::test]
