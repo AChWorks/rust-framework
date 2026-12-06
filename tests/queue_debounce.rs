@@ -406,6 +406,46 @@ mod database {
     }
 
     #[tokio::test]
+    async fn transactional_dispatch_does_not_change_debounce_cache_state() {
+        let directory = crate::support::TempDir::new("queue-transactional-debounce");
+        let app = application(&directory).await;
+        app.scope(async || {
+            Reindex::new(1, "committed").dispatch().await?;
+            db::default_connection()?
+                .transaction(async |_| {
+                    let error = Reindex::new(1, "rejected")
+                        .dispatch()
+                        .transactional()
+                        .await
+                        .unwrap_err();
+                    assert!(error.to_string().contains("debounced job"), "{error:#}");
+                    Ok(())
+                })
+                .await?;
+            let fake = queue::fake();
+            db::default_connection()?
+                .transaction(async |_| {
+                    let error = Reindex::new(1, "fake rejected")
+                        .dispatch()
+                        .transactional()
+                        .await
+                        .unwrap_err();
+                    assert!(error.to_string().contains("debounced job"), "{error:#}");
+                    Ok(())
+                })
+                .await?;
+            fake.assert_nothing_pushed();
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(available_at(&app).await, [30]);
+        app.travel(30.seconds());
+        work(&app).await.assert_successful();
+        assert_eq!(records(&app).await, ["reindexed 1 at committed"]);
+    }
+
+    #[tokio::test]
     async fn replaced_chains_rolled_back_dispatches_failed_pushes_and_lost_keys() {
         let directory = crate::support::TempDir::new("queue-debounce-edges");
         let app = application(&directory).await;

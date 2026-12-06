@@ -443,6 +443,27 @@ impl QueueManager {
         }
     }
 
+    #[cfg(feature = "database")]
+    async fn push_transactional(
+        &self,
+        connection: &str,
+        queue: &str,
+        payload: &Payload,
+        delay: Duration,
+        frame: &Arc<crate::db::callbacks::Frame>,
+    ) -> Result<()> {
+        let connection = self.target(connection)?;
+        if !matches!(self.connection(connection)?, ConnectionConfig::Database(_)) {
+            return Err(crate::error::fail(format!(
+                "queue connection `{connection}` does not support transactional job dispatch"
+            )));
+        }
+        self.driver(connection)
+            .await?
+            .push_transactional(queue, payload.encode()?, delay, frame)
+            .await
+    }
+
     pub(crate) async fn bulk(&self, connection: &str, queue: &str, payloads: &[Payload]) -> Result<()> {
         let connection = self.target(connection)?;
         if matches!(self.connection(connection)?, ConnectionConfig::Discard) {
@@ -680,7 +701,7 @@ pub fn manager() -> Inject<QueueManager> {
 /// the job's connection, queue, and delay. The `dispatch` method that [`#[job]`](macro@job) adds
 /// to each job calls this function.
 ///
-/// Awaiting returns the job's [`JobId`]. Inside a database transaction, the job waits for the
+/// Awaiting returns the job's [`JobId`]. By default, inside a database transaction, the job waits for the
 /// transaction to commit, and Laravel discards the job if the transaction rolls back.
 ///
 /// # Errors

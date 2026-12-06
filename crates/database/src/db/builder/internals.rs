@@ -78,6 +78,14 @@ pub trait BuilderInternals {
     /// the returned row doesn't map into `T`.
     fn update_returning_first<T: FromRow>(&self, values: Values) -> impl Future<Output = Result<Option<T>>> + Send;
 
+    /// Insert one row only if the connection query joins the specified active transaction level.
+    /// Never fall back to a pooled write.
+    fn insert_transactional(
+        &self,
+        row: Values,
+        frame: &std::sync::Arc<crate::db::callbacks::Frame>,
+    ) -> impl Future<Output = Result<u64>> + Send;
+
     /// The same query as an untyped row query, dropping model eager loads so a subsystem can
     /// project columns for a subquery.
     fn untyped(&self) -> Builder;
@@ -145,6 +153,15 @@ impl<M> BuilderInternals for Builder<M> {
     #[track_caller]
     fn update_returning_first<T: FromRow>(&self, values: Values) -> impl Future<Output = Result<Option<T>>> + Send {
         Builder::update_returning_first(self, values)
+    }
+
+    #[track_caller]
+    fn insert_transactional(
+        &self,
+        row: Values,
+        frame: &std::sync::Arc<crate::db::callbacks::Frame>,
+    ) -> impl Future<Output = Result<u64>> + Send {
+        Builder::insert_transactional(&self.untyped(), row, frame)
     }
 
     fn untyped(&self) -> Builder {

@@ -121,8 +121,7 @@ impl QueueFake {
         let records: Vec<Record> = self
             .recording
             .state()
-            .records
-            .iter()
+            .visible_records()
             .filter(|record| record.payload.job == J::NAME)
             .cloned()
             .collect();
@@ -281,8 +280,7 @@ impl QueueFake {
     fn chains(&self, name: &str) -> Vec<Vec<String>> {
         self.recording
             .state()
-            .records
-            .iter()
+            .visible_records()
             .filter(|record| record.payload.job == name)
             .map(|record| {
                 record
@@ -382,8 +380,7 @@ impl QueueFake {
     fn count<J: Job>(&self) -> usize {
         self.recording
             .state()
-            .records
-            .iter()
+            .visible_records()
             .filter(|record| record.payload.job == J::NAME)
             .count()
     }
@@ -391,8 +388,7 @@ impl QueueFake {
     fn recorded_names(&self) -> Vec<String> {
         self.recording
             .state()
-            .records
-            .iter()
+            .visible_records()
             .map(|record| record.payload.job.clone())
             .collect()
     }
@@ -778,6 +774,36 @@ impl std::ops::Deref for Fakes {
 
 impl Fakes {
     pub(super) fn record(&self, payload: &Payload, connection: &str, queue: &str, delay: Duration) -> bool {
+        self.record_in(
+            payload,
+            connection,
+            queue,
+            delay,
+            #[cfg(feature = "database")]
+            None,
+        )
+    }
+
+    #[cfg(feature = "database")]
+    pub(super) fn record_transactional(
+        &self,
+        payload: &Payload,
+        connection: &str,
+        queue: &str,
+        delay: Duration,
+        frame: Arc<crate::db::callbacks::Frame>,
+    ) -> bool {
+        self.record_in(payload, connection, queue, delay, Some(frame))
+    }
+
+    fn record_in(
+        &self,
+        payload: &Payload,
+        connection: &str,
+        queue: &str,
+        delay: Duration,
+        #[cfg(feature = "database")] transaction: Option<Arc<crate::db::callbacks::Frame>>,
+    ) -> bool {
         let Some(recording) = self.active() else {
             return false;
         };
@@ -791,6 +817,8 @@ impl Fakes {
             connection: connection.to_owned(),
             queue: queue.to_owned(),
             delay,
+            #[cfg(feature = "database")]
+            transaction,
         });
         true
     }
@@ -850,6 +878,18 @@ struct RecordedBatch {
 }
 
 impl State {
+    fn visible_records(&self) -> impl Iterator<Item = &Record> {
+        self.records.iter().filter(|record| {
+            #[cfg(feature = "database")]
+            return record.transaction.as_ref().is_none_or(|frame| frame.is_committed());
+            #[cfg(not(feature = "database"))]
+            {
+                let _ = record;
+                true
+            }
+        })
+    }
+
     fn selects(&self, job: &str) -> bool {
         !self.except.contains(job) && self.only.as_ref().is_none_or(|jobs| jobs.contains(job))
     }
@@ -861,4 +901,6 @@ struct Record {
     connection: String,
     queue: String,
     delay: Duration,
+    #[cfg(feature = "database")]
+    transaction: Option<Arc<crate::db::callbacks::Frame>>,
 }

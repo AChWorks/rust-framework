@@ -516,6 +516,18 @@ pub(crate) mod database {
                 connection.max_lifetime = None;
                 config.database.default = "primary".into();
                 config.database.connections.insert("primary".into(), connection);
+                config.queue.add_connection(
+                    "broken",
+                    laravel::config::queue::DatabaseQueue::new().table("missing_jobs"),
+                );
+                config.queue.add_connection(
+                    "named",
+                    laravel::config::queue::DatabaseQueue::new().connection("primary"),
+                );
+                config.queue.add_connection(
+                    "foreign",
+                    laravel::config::queue::DatabaseQueue::new().connection("observer"),
+                );
             })
             .create();
         app.scope(async || {
@@ -641,6 +653,347 @@ pub(crate) mod database {
             .collect();
         assert_eq!(payloads.len(), 1);
         assert_eq!(payloads[0]["data"]["podcast_id"], 1);
+    }
+
+    pub(crate) async fn transactional_contract(app: &Application, url: &str) {
+        use laravel::testing::MakesConsoleRequests as _;
+        let now = laravel::time::Timestamp::from_second(1_800_000_000).unwrap();
+        app.travel_to(now);
+        app.scope(async || {
+            let primary = db::default_connection()?;
+            primary.query("DELETE FROM jobs").statement().await?;
+            primary
+                .query("DROP TABLE IF EXISTS transactional_podcasts")
+                .statement()
+                .await?;
+            primary
+                .query("CREATE TABLE transactional_podcasts (id BIGINT PRIMARY KEY)")
+                .statement()
+                .await?;
+            db::manager().add_connection("observer", ConnectionConfig::new(url));
+            let observer = db::connection("observer")?;
+            let error = Ping.dispatch().transactional().await.unwrap_err();
+            assert!(error.to_string().contains("active database transaction"), "{error:#}");
+            let id = primary
+                .transaction(async |tx| {
+                    tx.query("INSERT INTO transactional_podcasts VALUES (1)")
+                        .statement()
+                        .await?;
+                    laravel::context::add("tenant", "atomic");
+                    let id = ProcessPodcast::new(1).dispatch().transactional().await?;
+                    Ping.dispatch()
+                        .transactional()
+                        .on_queue("later")
+                        .delay(30.seconds())
+                        .await?;
+                    assert_eq!(primary.table("jobs").count().await?, 2);
+                    assert_eq!(observer.table("jobs").count().await?, 0);
+                    assert_eq!(observer.table("transactional_podcasts").count().await?, 0);
+                    let error = db::using_connection("observer", async { Ping.dispatch().transactional().await })
+                        .await
+                        .unwrap_err();
+                    assert!(error.to_string().contains("required transaction"), "{error:#}");
+                    let error = Ping
+                        .dispatch()
+                        .on_connection("foreign")
+                        .transactional()
+                        .await
+                        .unwrap_err();
+                    assert!(error.to_string().contains("required transaction"), "{error:#}");
+                    observer
+                        .transaction(async |_| {
+                            let error = Ping.dispatch().transactional().await.unwrap_err();
+                            assert!(error.to_string().contains("required transaction"), "{error:#}");
+                            Ok(())
+                        })
+                        .await?;
+                    let error = laravel::task::spawn(async { Ping.dispatch().transactional().await })
+                        .await?
+                        .unwrap_err();
+                    assert!(error.to_string().contains("active database transaction"), "{error:#}");
+                    for connection in ["sync", "discard"] {
+                        let error = Ping
+                            .dispatch()
+                            .on_connection(connection)
+                            .transactional()
+                            .await
+                            .unwrap_err();
+                        assert!(
+                            error
+                                .to_string()
+                                .contains("does not support transactional job dispatch"),
+                            "{error:#}"
+                        );
+                    }
+                    let rolled_back = primary
+                        .transaction(async |tx| {
+                            tx.query("INSERT INTO transactional_podcasts VALUES (2)")
+                                .statement()
+                                .await?;
+                            Ping.dispatch().transactional().await?;
+                            Err::<(), _>(laravel::abort_with(500, "savepoint rollback"))
+                        })
+                        .await;
+                    assert!(rolled_back.is_err());
+                    assert_eq!(primary.table("jobs").count().await?, 2);
+                    primary
+                        .transaction(async |_| {
+                            db::using_connection("observer", async {
+                                Ping.dispatch()
+                                    .on_connection("named")
+                                    .on_queue("savepoint")
+                                    .transactional()
+                                    .await
+                            })
+                            .await?;
+                            Ok(())
+                        })
+                        .await?;
+                    assert_eq!(primary.table("jobs").count().await?, 3);
+                    Ok(id)
+                })
+                .await?;
+            let jobs = rows(&observer).await;
+            assert_eq!(jobs.len(), 3);
+            assert_eq!(observer.table("transactional_podcasts").count().await?, 1);
+            let payload: Value = serde_json::from_str(&jobs[0].payload).unwrap();
+            assert_eq!(payload["id"], id.to_string());
+            assert_eq!(payload["data"]["podcast_id"], 1);
+            assert_eq!(payload["context"]["tenant"], "atomic");
+            assert_eq!(jobs[1].queue, "later");
+            assert_eq!(jobs[1].available_at.as_second() - now.as_second(), 30);
+            assert_eq!(jobs[1].created_at, now);
+            assert_eq!(jobs[2].queue, "savepoint");
+
+            let rolled_back = primary
+                .transaction(async |tx| {
+                    tx.query("INSERT INTO transactional_podcasts VALUES (3)")
+                        .statement()
+                        .await?;
+                    Ping.dispatch().transactional().await?;
+                    Err::<(), _>(laravel::abort_with(500, "root rollback"))
+                })
+                .await;
+            assert!(rolled_back.is_err());
+            assert_eq!(observer.table("jobs").count().await?, 3);
+            assert_eq!(observer.table("transactional_podcasts").count().await?, 1);
+
+            let error = primary
+                .transaction(async |tx| {
+                    tx.query("INSERT INTO transactional_podcasts VALUES (4)")
+                        .statement()
+                        .await?;
+                    Ping.dispatch().on_connection("broken").transactional().await?;
+                    Ok(())
+                })
+                .await
+                .unwrap_err();
+            assert!(!error.is::<db::AfterCommitError>(), "{error:#}");
+            assert_eq!(observer.table("transactional_podcasts").count().await?, 1);
+            assert_eq!(observer.table("jobs").count().await?, 3);
+
+            // Unlike normal after-commit dispatch, an unrelated failed callback cannot lose this job.
+            let error = primary
+                .transaction(async |tx| {
+                    tx.query("INSERT INTO transactional_podcasts VALUES (5)")
+                        .statement()
+                        .await?;
+                    db::after_commit(|| async { Err(laravel::abort_with(500, "callback failed")) }).await?;
+                    Ping.dispatch().on_queue("committed").transactional().await?;
+                    Ok(())
+                })
+                .await
+                .unwrap_err();
+            assert!(error.is::<db::AfterCommitError>(), "{error:#}");
+            assert_eq!(observer.table("transactional_podcasts").count().await?, 2);
+            assert_eq!(observer.table("jobs").count().await?, 4);
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+        app.command("queue:work --stop-when-empty --queue=podcasts")
+            .await
+            .assert_successful();
+        assert_eq!(
+            records(app).await,
+            ["processed 1 for \"atomic\" on database/podcasts as attempt 1"]
+        );
+        app.scope(async || {
+            let primary = db::default_connection()?;
+            primary.query("DROP TABLE transactional_podcasts").statement().await?;
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[cfg(feature = "database-sqlite")]
+    #[tokio::test]
+    async fn sqlite_transactional_dispatch_commits_and_rolls_back_with_domain_writes() {
+        let directory = crate::support::TempDir::new("transactional-dispatch");
+        let url = format!("sqlite://{}?mode=rwc", directory.join("atomic.sqlite").display());
+        transactional_contract(&application(url.clone()).await, &url).await;
+    }
+
+    #[cfg(feature = "database-sqlite")]
+    #[tokio::test]
+    async fn transactional_dispatch_uses_the_physical_transaction_after_registry_replacement() {
+        let directory = crate::support::TempDir::new("transactional-dispatch-replacement");
+        let first = format!("sqlite://{}?mode=rwc", directory.join("first.sqlite").display());
+        let second = format!("sqlite://{}?mode=rwc", directory.join("second.sqlite").display());
+        let app = application(first.clone()).await;
+        app.scope(async || {
+            db::manager().add_connection("replacement", ConnectionConfig::new(second.clone()));
+            let replacement = db::connection("replacement")?;
+            replacement
+                .query(create_table(replacement.driver()))
+                .statement()
+                .await?;
+            let primary = db::default_connection()?;
+            primary
+                .transaction(async |_| {
+                    db::manager().add_connection("primary", ConnectionConfig::new(second.clone()));
+                    Ping.dispatch().transactional().await?;
+                    assert_eq!(primary.table("jobs").count().await?, 1);
+                    assert_eq!(replacement.table("jobs").count().await?, 0);
+                    #[cfg(feature = "database-postgres")]
+                    {
+                        db::manager().add_connection("primary", ConnectionConfig::new("postgres://unused/unused"));
+                        let error = Ping.dispatch().transactional().await.unwrap_err();
+                        assert!(error.to_string().contains("required transaction"), "{error:#}");
+                    }
+                    db::manager().add_connection("primary", ConnectionConfig::new(first.clone()));
+                    Ok(())
+                })
+                .await?;
+            assert_eq!(primary.table("jobs").count().await?, 1);
+            assert_eq!(replacement.table("jobs").count().await?, 0);
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[cfg(feature = "database-sqlite")]
+    #[tokio::test]
+    async fn transactional_dispatch_follows_manual_transaction_scopes() {
+        let app = application("sqlite::memory:").await;
+        app.scope(async || {
+            let connection = db::default_connection()?;
+            connection
+                .query("CREATE TABLE transactional_guard (id BIGINT PRIMARY KEY)")
+                .statement()
+                .await?;
+            let mut transaction = connection.begin().await?;
+            let error = Ping.dispatch().transactional().await.unwrap_err();
+            assert!(error.to_string().contains("active database transaction"), "{error:#}");
+            transaction
+                .scope(async |tx| {
+                    let savepoint = tx.begin().await?;
+                    Ping.dispatch().transactional().await?;
+                    assert_eq!(connection.table("jobs").count().await?, 1);
+                    // A guarded native write prepared in this savepoint must not be executed
+                    // in another savepoint even if the physical connection and depth match.
+                    let frame = laravel_database::db::callbacks::current_pending().unwrap();
+                    let guarded_table = connection.table("transactional_guard");
+                    let deferred = laravel_database::db::BuilderInternals::insert_transactional(
+                        &guarded_table,
+                        db::values! { id: 1 },
+                        &frame,
+                    );
+                    savepoint.rollback().await?;
+                    assert_eq!(connection.table("jobs").count().await?, 0);
+                    let replacement = tx.begin().await?;
+                    let error = deferred.await.unwrap_err();
+                    assert!(
+                        error.to_string().contains("required transaction is no longer active"),
+                        "{error:#}"
+                    );
+                    assert_eq!(connection.table("transactional_guard").count().await?, 0);
+                    replacement.rollback().await?;
+                    Ping.dispatch().transactional().await?;
+                    Ok(())
+                })
+                .await?;
+            transaction.commit().await?;
+            assert_eq!(connection.table("jobs").count().await?, 1);
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[cfg(feature = "database-sqlite")]
+    #[tokio::test]
+    async fn transactional_queue_fake_observes_commit_not_after_commit_callbacks() {
+        let app = application("sqlite::memory:").await;
+        app.scope(async || {
+            let connection = db::default_connection()?;
+            let fake = queue::fake().only::<ProcessPodcast>();
+            let error = connection
+                .transaction(async |_| {
+                    db::after_commit(|| async { Err(laravel::abort_with(500, "callback failed")) }).await?;
+                    ProcessPodcast::new(1).dispatch().transactional().await?;
+                    fake.assert_nothing_pushed();
+                    Ping.dispatch().transactional().await?;
+                    let rolled_back = connection
+                        .transaction(async |_| {
+                            ProcessPodcast::new(2).dispatch().transactional().await?;
+                            Err::<(), _>(laravel::abort_with(500, "savepoint rollback"))
+                        })
+                        .await;
+                    assert!(rolled_back.is_err());
+                    connection
+                        .transaction(async |_| {
+                            ProcessPodcast::new(3).dispatch().transactional().await?;
+                            Ok(())
+                        })
+                        .await?;
+                    fake.assert_nothing_pushed();
+                    Ok(())
+                })
+                .await
+                .unwrap_err();
+            assert!(error.is::<db::AfterCommitError>(), "{error:#}");
+            fake.assert_pushed_times::<ProcessPodcast>(2);
+            assert_eq!(
+                fake.pushed::<ProcessPodcast>()
+                    .iter()
+                    .map(|job| job.podcast_id)
+                    .collect::<Vec<_>>(),
+                [1, 3]
+            );
+            assert_eq!(connection.table("jobs").count().await?, 1);
+            let rolled_back = connection
+                .transaction(async |_| {
+                    ProcessPodcast::new(4).dispatch().transactional().await?;
+                    connection
+                        .transaction(async |_| {
+                            ProcessPodcast::new(6).dispatch().transactional().await?;
+                            Ok(())
+                        })
+                        .await?;
+                    Err::<(), _>(laravel::abort_with(500, "root rollback"))
+                })
+                .await;
+            assert!(rolled_back.is_err());
+            fake.assert_pushed_times::<ProcessPodcast>(2);
+            connection
+                .transaction(async |_| {
+                    let temporary = queue::fake();
+                    Ping.dispatch().transactional().await?;
+                    temporary.assert_nothing_pushed();
+                    drop(temporary);
+                    Ok(())
+                })
+                .await?;
+            assert_eq!(connection.table("jobs").count().await?, 1);
+            ProcessPodcast::new(5).dispatch().await?;
+            fake.assert_pushed_times::<ProcessPodcast>(3);
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
     }
 
     pub(crate) async fn bulk_contract(app: &Application) {

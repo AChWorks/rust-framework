@@ -291,6 +291,18 @@ pub(crate) async fn stopped(stop: &mut watch::Receiver<bool>) {
 
 #[cfg(any(feature = "database", feature = "redis", feature = "sqs"))]
 pub(crate) trait ReserveUntil: Driver {
+    #[cfg(feature = "database")]
+    fn push_transactional(
+        &self,
+        queue: &str,
+        payload: String,
+        delay: Duration,
+        frame: &Arc<crate::db::callbacks::Frame>,
+    ) -> impl Future<Output = Result<()>> + Send {
+        let _ = (queue, payload, delay, frame);
+        async { Err(transactional_unsupported()) }
+    }
+
     fn reserve_until(
         &self,
         queues: &[String],
@@ -303,7 +315,24 @@ pub(crate) struct BuiltIn<D>(pub(crate) D);
 
 struct Custom<D>(D);
 
+#[cfg(feature = "database")]
+fn transactional_unsupported() -> Error {
+    crate::error::fail("this queue driver does not support transactional job dispatch")
+}
+
 pub trait ErasedDriver: Send + Sync {
+    #[cfg(feature = "database")]
+    fn push_transactional<'a>(
+        &'a self,
+        queue: &'a str,
+        payload: String,
+        delay: Duration,
+        frame: &'a Arc<crate::db::callbacks::Frame>,
+    ) -> BoxFuture<'a, Result<()>> {
+        let _ = (queue, payload, delay, frame);
+        Box::pin(async { Err(transactional_unsupported()) })
+    }
+
     fn push<'a>(&'a self, queue: &'a str, payload: String, delay: Duration) -> BoxFuture<'a, Result<()>>;
     fn reserve<'a>(
         &'a self,
@@ -350,6 +379,17 @@ impl<D: Driver> ErasedDriver for Custom<D> {
 
 #[cfg(any(feature = "database", feature = "redis", feature = "sqs"))]
 impl<D: ReserveUntil> ErasedDriver for BuiltIn<D> {
+    #[cfg(feature = "database")]
+    fn push_transactional<'a>(
+        &'a self,
+        queue: &'a str,
+        payload: String,
+        delay: Duration,
+        frame: &'a Arc<crate::db::callbacks::Frame>,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(ReserveUntil::push_transactional(&self.0, queue, payload, delay, frame))
+    }
+
     fn push<'a>(&'a self, queue: &'a str, payload: String, delay: Duration) -> BoxFuture<'a, Result<()>> {
         Box::pin(Driver::push(&self.0, queue, payload, delay))
     }

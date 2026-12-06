@@ -763,12 +763,7 @@ impl Builder {
         let query = if rows.is_empty() {
             None
         } else {
-            Some(self.prepare(Statement::Insert {
-                table: &self.select.from,
-                rows,
-                conflict,
-                returning: Returning::Nothing,
-            }))
+            Some(self.insert_query(rows, conflict))
         };
         async move {
             match query {
@@ -776,6 +771,26 @@ impl Builder {
                 None => Ok(0),
             }
         }
+    }
+
+    #[track_caller]
+    fn insert_query(&self, rows: &[Values], conflict: Conflict<'_>) -> AnyQuery<'static> {
+        self.prepare(Statement::Insert {
+            table: &self.select.from,
+            rows,
+            conflict,
+            returning: Returning::Nothing,
+        })
+    }
+
+    #[track_caller]
+    pub(super) fn insert_transactional(
+        &self,
+        row: Values,
+        frame: &Arc<crate::db::callbacks::Frame>,
+    ) -> impl Future<Output = Result<u64>> + use<> {
+        let query = self.insert_query(&[row], Conflict::Fail).in_transaction(frame);
+        async move { Ok(query?.insert().await?.rows_affected()) }
     }
 
     /// Insert the rows that `query` returns, and return the number of rows inserted.

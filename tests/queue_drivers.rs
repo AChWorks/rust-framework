@@ -130,6 +130,58 @@ impl Driver for MemoryDriver {
     }
 }
 
+#[cfg(feature = "database-sqlite")]
+#[tokio::test]
+async fn transactional_dispatch_never_bypasses_a_replaced_database_driver() {
+    use laravel::db;
+    let memory = Arc::new(Memory::default());
+    let shared = Arc::clone(&memory);
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.queue.default = "database".into();
+            config.database.default = "primary".into();
+            config.database.connections.insert(
+                "primary".into(),
+                laravel::config::database::ConnectionConfig::new("sqlite::memory:"),
+            );
+        })
+        .with_services(move |services| {
+            services.queue().extend("database", move |_app, _definition| {
+                let memory = Arc::clone(&shared);
+                async move { Ok(MemoryDriver(memory)) }
+            });
+        })
+        .create();
+    app.scope(async || {
+        let connection = db::default_connection()?;
+        connection
+            .query(crate::queue::database::create_table(connection.driver()))
+            .statement()
+            .await?;
+        connection
+            .transaction(async |_| {
+                let error = Later.dispatch().transactional().await.unwrap_err();
+                assert!(
+                    error
+                        .to_string()
+                        .contains("does not support transactional job dispatch"),
+                    "{error:#}"
+                );
+                assert_eq!(connection.table("jobs").count().await?, 0);
+                Ok(())
+            })
+            .await?;
+        assert!(memory.jobs.lock().unwrap().is_empty());
+        Later.dispatch().await?;
+        assert_eq!(memory.jobs.lock().unwrap().len(), 1);
+        assert_eq!(connection.table("jobs").count().await?, 0);
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+}
+
 impl ReservedJob for MemoryJob {
     fn queue(&self) -> &str {
         &self.queue

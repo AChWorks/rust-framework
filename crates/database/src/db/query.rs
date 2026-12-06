@@ -29,6 +29,8 @@ pub(super) enum Source<'c, DB: Backend> {
         entry: Arc<Entry>,
         /// Whether the query joined the transaction instead of going through `tx`.
         joined: bool,
+        /// A guarded write must still be in this exact level when it acquires the connection.
+        required_frame: Option<Arc<super::callbacks::Frame>>,
         parent: PhantomData<&'c mut ()>,
     },
 }
@@ -80,17 +82,25 @@ impl<DB: Backend> Source<'_, DB> {
     }
 
     /// A connection's query joins the transaction this task has open on the connection, if any.
-    fn resolve(&mut self, sql: &str) -> Result<()> {
-        if let Self::Connection(connection) = self
-            && let Some(joined) = connection.joined(Some(sql))?
-        {
-            let entry = Arc::clone(&connection.entry);
-            *self = Self::Transaction {
-                pinned: joined.pinned,
-                entry,
-                joined: true,
-                parent: PhantomData,
-            };
+    fn resolve(&mut self, sql: &str, required: Option<&Arc<super::callbacks::Frame>>) -> Result<()> {
+        if let Self::Connection(connection) = self {
+            let joined = connection.joined(Some(sql))?;
+            if required.is_some_and(|frame| joined.as_ref().is_none_or(|joined| !Arc::ptr_eq(&joined.frame, frame))) {
+                return Err(crate::error::fail(format!(
+                    "database connection `{}` does not join the required transaction",
+                    connection.entry.name
+                )));
+            }
+            if let Some(joined) = joined {
+                let entry = Arc::clone(&connection.entry);
+                *self = Self::Transaction {
+                    pinned: joined.pinned,
+                    entry,
+                    joined: true,
+                    required_frame: required.cloned(),
+                    parent: PhantomData,
+                };
+            }
         }
         Ok(())
     }
@@ -110,8 +120,21 @@ impl<DB: Backend> Source<'_, DB> {
                 };
                 Ok((Session::Pooled(physical), state))
             }
-            Self::Transaction { pinned, entry, .. } => {
-                Ok((Session::Transaction(pinned.lock().await?), entry.routing()))
+            Self::Transaction {
+                pinned,
+                entry,
+                required_frame,
+                ..
+            } => {
+                let locked = pinned.lock().await?;
+                if required_frame.as_ref().is_some_and(|required| {
+                    super::callbacks::current_pending().is_none_or(|current| !Arc::ptr_eq(&current, required))
+                }) {
+                    return Err(crate::error::fail(
+                        "the required transaction is no longer active in this task",
+                    ));
+                }
+                Ok((Session::Transaction(locked), entry.routing()))
             }
         }
     }
@@ -161,6 +184,13 @@ impl<'c, DB: Backend> Query<'c, DB> {
             replay: false,
             location: Location::caller(),
         }
+    }
+
+    /// Pin a connection query to the specified active level instead of allowing a pooled fallback.
+    /// Its transaction checks still run when the pinned query executes.
+    pub(super) fn in_transaction(mut self, frame: &Arc<super::callbacks::Frame>) -> Result<Self> {
+        self.source.resolve(self.sql.as_str(), Some(frame))?;
+        Ok(self)
     }
 
     /// Bind `value` to the next placeholder with `SQLx`'s encoder for `DB`. Query listeners see its
@@ -263,7 +293,9 @@ impl<'c, DB: Backend> Query<'c, DB> {
             elapsed: crate::time::ExactDuration::default(),
             location: self.location,
         };
-        self.source.resolve(&info.sql).map_err(|error| info.locate(error))?;
+        self.source
+            .resolve(&info.sql, None)
+            .map_err(|error| info.locate(error))?;
         info.joined_transaction = self.source.joined();
         entry.before_query(&info)?;
         let arguments = std::mem::replace(&mut self.arguments, Ok(DB::Arguments::default()))

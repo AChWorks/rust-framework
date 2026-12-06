@@ -511,6 +511,27 @@ Inside the transaction, `dispatch` returns the `JobId` immediately and pushes th
 
 [Events](events.md#database-transactions) dispatched inside a transaction also wait until the transaction commits before running.
 
+#### Transactional database dispatch
+
+When a job and the application's changes must be stored together, opt into transactional dispatch on a built-in database queue. The job is inserted before commit, using the same physical transaction as the application:
+
+```rust
+db::transaction(async |_tx| {
+    let podcast = create!(Podcast { title: &form.title }).await?;
+
+    ProcessPodcast { podcast }.dispatch().transactional().await?;
+
+    Ok(())
+})
+.await?;
+```
+
+The queue's database connection must join the current transaction (the innermost active level in this task). Its queue table and the application's tables must support transactions, such as InnoDB on MySQL or MariaDB. With transaction isolation that prevents dirty reads, the worker cannot see the job until commit, and rolling back a savepoint or the transaction removes its job rows. If inserting a job fails, awaiting its dispatch returns the error before commit; propagate it to roll back the transaction. An unrelated after-commit callback failing does not undo a job already committed with the data.
+
+A delay is measured from the insert, not the commit. The job keeps its usual payload, route, and worker retry behavior. Transactional dispatch guarantees atomic storage, not exactly-once execution. It does not work with independent connections, other queue drivers (including replacements of the built-in database driver), or debounced jobs whose cache state may not roll back. Such dispatches return an error rather than falling back to ordinary after-commit dispatch. Ordinary dispatch, chains and batches keep their existing behavior.
+
+A queue fake selected when a transactional dispatch is awaited simulates the insert without accessing the queue backend. Its assertions see the job only after the transaction commits, even if an after-commit callback fails. Use a real database queue to test the actual transactional connection and insert.
+
 <a name="synchronous-dispatching"></a>
 ### Synchronous dispatching
 

@@ -102,6 +102,20 @@ impl Driver for Jobs {
 }
 
 impl ReserveUntil for Jobs {
+    async fn push_transactional(
+        &self,
+        queue: &str,
+        payload: String,
+        delay: Duration,
+        frame: &Arc<crate::db::callbacks::Frame>,
+    ) -> Result<()> {
+        let now = system_timestamp();
+        self.table()?
+            .insert_transactional(job(queue, payload, later(now, delay), now), frame)
+            .await?;
+        Ok(())
+    }
+
     async fn reserve_until(&self, queues: &[String], stop: &mut watch::Receiver<bool>) -> Result<Option<Reserved>> {
         let connection = connection(&self.database, self.connection.as_deref())?;
         let table = Table(connection.table(self.table.as_str()));

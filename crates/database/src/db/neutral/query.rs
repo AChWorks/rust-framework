@@ -175,6 +175,11 @@ native_from!(
 );
 
 impl<'c> AnyQuery<'c> {
+    /// Pin a connection query to the specified active transaction level.
+    pub(crate) fn in_transaction(self, frame: &std::sync::Arc<crate::db::callbacks::Frame>) -> Result<Self> {
+        dispatch!(self, AnyQuery, query => query.in_transaction(frame).map(Into::into), error => Err(error))
+    }
+
     /// Bind `value` to the next placeholder.
     ///
     /// This method encodes the value right away, so the query doesn't keep borrowing it. Query

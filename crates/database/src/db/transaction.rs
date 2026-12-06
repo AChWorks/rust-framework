@@ -225,6 +225,7 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
                 pinned: self.level.pinned.clone(),
                 entry: self.connection.entry.clone(),
                 joined: false,
+                required_frame: None,
                 parent: PhantomData,
             },
             sql,

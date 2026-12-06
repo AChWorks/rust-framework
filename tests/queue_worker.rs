@@ -208,6 +208,7 @@ fn at(seconds: i64) -> Timestamp {
 }
 
 /// The time `seconds` after the epoch as an SQL literal.
+#[cfg(feature = "database-sqlite")]
 fn sql_at(seconds: i64) -> String {
     format!("'{}'", at(seconds).strftime("%Y-%m-%dT%H:%M:%S+00:00"))
 }
@@ -456,11 +457,7 @@ async fn worker_contract(app: &Application) {
 
     dispatch(app, Flaky { id: 3, failures: 0 }).await;
     dispatch(app, Poll).await;
-    statement(
-        app,
-        &format!("UPDATE jobs SET attempts = 1, reserved_at = {}", sql_at(NOW - 120)),
-    )
-    .await;
+    reserve_fixture(app, NOW - 120, None).await;
     let result = work(app, "--queue=default,polls").await;
     result.assert_successful();
     let records = records(app).await;
@@ -533,6 +530,20 @@ async fn records_after(app: &Application, prefix: &str) -> Vec<String> {
         .collect()
 }
 
+// Use the driver's timestamp binding rather than a dialect-specific SQL timestamp literal.
+async fn reserve_fixture(app: &Application, seconds: i64, payload: Option<&str>) {
+    app.scope(async || {
+        let jobs = db::table("jobs");
+        let jobs = match payload {
+            Some(pattern) => jobs.filter(db::col("payload").like(pattern)),
+            None => jobs,
+        };
+        jobs.update(db::values! { attempts: 1, reserved_at: at(seconds) }).await
+    })
+    .await
+    .unwrap();
+}
+
 async fn sizes(app: &Application) -> QueueSizes {
     app.scope(async || {
         let manager = laravel::queue::manager();
@@ -550,22 +561,8 @@ async fn sizes_contract(app: &Application) {
         .unwrap();
     dispatch(app, Note("running".into())).await;
     dispatch(app, Note("abandoned".into())).await;
-    statement(
-        app,
-        &format!(
-            "UPDATE jobs SET attempts = 1, reserved_at = {} WHERE payload LIKE '%running%'",
-            sql_at(NOW)
-        ),
-    )
-    .await;
-    statement(
-        app,
-        &format!(
-            "UPDATE jobs SET attempts = 1, reserved_at = {} WHERE payload LIKE '%abandoned%'",
-            sql_at(NOW - 120)
-        ),
-    )
-    .await;
+    reserve_fixture(app, NOW, Some("%running%")).await;
+    reserve_fixture(app, NOW - 120, Some("%abandoned%")).await;
 
     assert_eq!(
         sizes(app).await,
@@ -670,6 +667,7 @@ async fn database_contracts(url: String) {
     let app = crate::queue::database::application(url.clone()).await;
     crate::queue::database::push_contract(&app).await;
     crate::queue::database::transaction_contract(&app).await;
+    crate::queue::database::transactional_contract(&app, &url).await;
     crate::queue::database::bulk_contract(&app).await;
     let app = application(url.clone()).await;
     sizes_contract(&app).await;

@@ -21,7 +21,7 @@ use crate::time::Moment;
 /// the job's [`JobId`]. The errors and panics of awaiting are listed on
 /// [`queue::dispatch`](super::dispatch).
 ///
-/// Inside a database transaction, Laravel holds the job until the transaction commits, and
+/// By default, inside a database transaction, Laravel holds the job until the transaction commits, and
 /// discards the job if the transaction rolls back, so a worker never runs the job against
 /// uncommitted data. Awaiting then returns as soon as the job is held. The job is pushed at most
 /// once, even if the code that committed stops waiting, and the job is lost if the process exits
@@ -56,6 +56,8 @@ pub struct PendingDispatch<J> {
     group: Option<String>,
     deduplication_id: Option<String>,
     display_name: Option<String>,
+    #[cfg(feature = "database")]
+    transactional: bool,
     caller: &'static Location<'static>,
 }
 
@@ -70,6 +72,8 @@ impl<J: Job> PendingDispatch<J> {
             group: None,
             deduplication_id: None,
             display_name: None,
+            #[cfg(feature = "database")]
+            transactional: false,
             caller: Location::caller(),
         }
     }
@@ -93,6 +97,23 @@ impl<J: Job> PendingDispatch<J> {
     /// refuses a delayed job.
     pub fn delay(mut self, delay: impl Into<Moment>) -> Self {
         self.delay = Some(delay.into());
+        self
+    }
+
+    /// Store the job in the current database transaction, rather than pushing it after commit.
+    ///
+    /// The built-in database queue must join the very same transaction level, so the job and
+    /// the application's writes to transactional tables commit or roll back together. The delay
+    /// is measured from the insert, and workers cannot see the row until commit at an isolation
+    /// level that prevents dirty reads. This does not guarantee exactly-once execution.
+    ///
+    /// Awaiting returns an error if no transaction is active in this task, if the queue cannot
+    /// join that transaction, or if the insert fails. Debounced jobs use independent cache
+    /// state, so they cannot use this mode. Propagate the error to roll back the transaction.
+    /// A queue fake simulates the insert and exposes the record only when the transaction commits.
+    #[cfg(feature = "database")]
+    pub fn transactional(mut self) -> Self {
+        self.transactional = true;
         self
     }
 
@@ -137,6 +158,12 @@ impl<J: Job> PendingDispatch<J> {
         payload.display_name = self.display_name;
         let id = payload.id;
 
+        #[cfg(feature = "database")]
+        if self.transactional {
+            send_transactional(manager, payload, connection, queue, delay.unwrap_or_default()).await?;
+            return Ok(id);
+        }
+
         send(manager, payload, connection, queue, delay).await?;
         Ok(id)
     }
@@ -171,6 +198,35 @@ pub(super) fn send(
     };
 
     Box::pin(super::after_commit(push))
+}
+
+#[cfg(feature = "database")]
+fn send_transactional(
+    manager: Inject<QueueManager>,
+    payload: Payload,
+    connection: String,
+    queue: String,
+    delay: Duration,
+) -> BoxFuture<'static, Result<()>> {
+    Box::pin(async move {
+        let frame = crate::db::callbacks::current_pending().ok_or_else(|| {
+            crate::error::fail("transactional job dispatch needs an active database transaction in this task")
+        })?;
+        if payload.debounce_id.is_some() {
+            return Err(crate::error::fail(
+                "a debounced job cannot be dispatched transactionally because its cache state may not roll back",
+            ));
+        }
+        if manager
+            .fakes
+            .record_transactional(&payload, &connection, &queue, delay, frame.clone())
+        {
+            return Ok(());
+        }
+        manager
+            .push_transactional(&connection, &queue, &payload, delay, &frame)
+            .await
+    })
 }
 
 impl<J: Job> IntoFuture for PendingDispatch<J> {

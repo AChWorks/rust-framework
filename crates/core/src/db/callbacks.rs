@@ -86,6 +86,12 @@ pub fn current() -> Option<Arc<Frame>> {
     captured().map(|scope| scope.frame)
 }
 
+/// The pending transaction level this task actually runs, not a scope inherited by a spawned task.
+pub fn current_pending() -> Option<Arc<Frame>> {
+    let Scope { frame, task } = captured()?;
+    (task == tokio::task::try_id() && frame.is_pending()).then_some(frame)
+}
+
 /// The current frame with the task that runs its transaction, for a context to restore elsewhere.
 pub fn captured() -> Option<Scope> {
     let Scope { frame, task } = CURRENT.try_with(Clone::clone).ok().flatten()?;
@@ -202,6 +208,14 @@ impl Frame {
 
     pub fn handle<T: 'static>(&self) -> Option<&T> {
         self.handle.downcast_ref()
+    }
+
+    /// Whether this level's writes committed, including the root commit for a released savepoint.
+    pub fn is_committed(&self) -> bool {
+        matches!(
+            self.state.lock().unwrap_or_else(PoisonError::into_inner).status,
+            Status::Committed
+        )
     }
 
     fn is_pending(&self) -> bool {
