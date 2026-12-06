@@ -1,5 +1,4 @@
-use std::sync::{Arc, Mutex};
-
+use crate::support::statements;
 use laravel::config::database::ConnectionConfig;
 use laravel::db;
 use laravel::model::{
@@ -266,26 +265,6 @@ async fn seed() -> laravel::Result<()> {
         .await?;
 
     Ok(())
-}
-
-/// The SQL of every query that runs while `run` does.
-async fn statements<T>(run: impl AsyncFnOnce() -> laravel::Result<T>) -> laravel::Result<(T, Vec<String>)> {
-    let statements = Arc::new(Mutex::new(Vec::new()));
-    let listening = Arc::new(Mutex::new(true));
-    db::listen({
-        let statements = Arc::clone(&statements);
-        let listening = Arc::clone(&listening);
-        move |query| {
-            if *listening.lock().unwrap() {
-                statements.lock().unwrap().push(query.sql.clone());
-            }
-        }
-    });
-    let result = run().await?;
-    *listening.lock().unwrap() = false;
-    let statements = statements.lock().unwrap().clone();
-
-    Ok((result, statements))
 }
 
 fn titles(posts: &[Post]) -> Vec<&str> {
@@ -654,7 +633,7 @@ async fn with_exists_max_and_min_use_correlated_subqueries_without_grouping_prim
             );
             assert!(sql[0].contains("exists (") && !sql[0].contains("group by"), "{sql:#?}");
 
-            // `first`, `find`, `sole`, `paginate`, and `cursor_paginate` also inline into 1 query.
+            // `first`, `sole`, and `cursor_paginate` also inline the aggregates into one query...
             let (first_user, sql) = statements(async || {
                 User::query()
                     .with_exists(User::posts)
@@ -703,7 +682,7 @@ async fn with_exists_max_and_min_use_correlated_subqueries_without_grouping_prim
             assert_eq!(page_values, [(true, Some(30)), (true, Some(5))]);
             assert_eq!(sql.len(), 1, "cursor_paginate() inlines aggregates: {sql:#?}");
 
-            // `distinct` and `load_*` fall back to the correlated follow-up query without grouping PK.
+            // `distinct` and `load_*` fall back to the correlated follow-up query without grouping PK...
             let (distinct_users, sql) = statements(async || {
                 User::query()
                     .distinct()
@@ -815,8 +794,8 @@ async fn with_exists_max_and_min_use_correlated_subqueries_without_grouping_prim
             assert_eq!(sql.len(), 1, "self-relation aggregates inline into 1 query: {sql:#?}");
             assert!(!sql[0].contains("group by"), "{sql:#?}");
 
-            // Chaining a grouped aggregate followed by an inlineable aggregate on the same slot
-            // keeps last-call-wins semantics instead of letting the grouped query overwrite it.
+            // Chaining a grouped aggregate followed by an inlineable aggregate on the same slot...
+            // keeps last-call-wins semantics instead of letting the grouped query overwrite it...
             let (users, sql) = statements(async || {
                 User::query()
                     .with_max(
@@ -839,15 +818,15 @@ async fn with_exists_max_and_min_use_correlated_subqueries_without_grouping_prim
                 "later aggregate replaces earlier duplicate slot: {sql:#?}"
             );
 
-            // Single-model load_exists/load_max reads child rows directly without requiring the
-            // parent row to still exist in the parent table.
+            // Single-model load_exists/load_max reads child rows directly without requiring the...
+            // parent row to still exist in the parent table...
             let mut ghost = User::query().filter(User::id.eq(2)).sole().await?;
             db::table("users").filter(db::col("id").eq(2)).delete().await?;
             ghost.load_exists(User::posts).await?;
             ghost.load_max(User::posts, Post::votes).await?;
             assert_eq!((ghost.posts.exists(), ghost.posts.max(Post::votes)), (true, Some(5)));
 
-            // Inlined aggregate aliases never collide with a model column named `laravel_aggregate_0`.
+            // Inlined aggregate aliases never collide with a model column named `laravel_aggregate_0`...
             db::default_connection()?
                 .schema()
                 .create("alias_parents", |table| {
@@ -1050,7 +1029,7 @@ async fn aggregates_of_join_row_columns_read_the_join_table() -> laravel::Result
 }
 
 #[tokio::test]
-async fn aggregates_serialize_under_classic_keys_and_read_back() -> laravel::Result<()> {
+async fn aggregates_serialize_under_prefixed_keys_and_read_back() -> laravel::Result<()> {
     app()
         .scope(async || {
             seed().await?;
@@ -1138,7 +1117,7 @@ async fn reading_a_value_the_query_didnt_compute_names_the_call_to_add() -> lara
 }
 
 #[tokio::test]
-async fn with_count_and_load() -> laravel::Result<()> {
+async fn with_count_counts_related_rows_and_count_falls_back_to_loaded_models() -> laravel::Result<()> {
     app()
         .scope(async || {
             seed().await?;

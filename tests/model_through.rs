@@ -1,6 +1,4 @@
-use std::sync::{Arc, Mutex};
-
-use crate::support::on_each_database;
+use crate::support::{on_each_database, statements};
 use laravel::config::database::ConnectionConfig;
 use laravel::db;
 use laravel::model::{
@@ -315,26 +313,6 @@ async fn seed() -> laravel::Result<()> {
     Ok(())
 }
 
-/// The SQL of every query that runs while `run` does.
-async fn statements<T>(run: impl AsyncFnOnce() -> laravel::Result<T>) -> laravel::Result<(T, Vec<String>)> {
-    let statements = Arc::new(Mutex::new(Vec::new()));
-    let listening = Arc::new(Mutex::new(true));
-    db::listen({
-        let statements = Arc::clone(&statements);
-        let listening = Arc::clone(&listening);
-        move |query| {
-            if *listening.lock().unwrap() {
-                statements.lock().unwrap().push(query.sql.clone());
-            }
-        }
-    });
-    let result = run().await?;
-    *listening.lock().unwrap() = false;
-    let statements = statements.lock().unwrap().clone();
-
-    Ok((result, statements))
-}
-
 /// The commits of `deployments`, sorted.
 fn commits(deployments: &[Deployment]) -> Vec<&str> {
     let mut commits: Vec<&str> = deployments
@@ -518,8 +496,7 @@ async fn a_through_relation_from_morph_many_reads_only_the_parents_type(app: App
             .order_by(Project::id)
             .get()
             .await?;
-        let replies: Vec<&str> = projects[0].replies.iter().map(|reply| reply.body.as_str()).collect();
-        let mut replies = replies;
+        let mut replies: Vec<&str> = projects[0].replies.iter().map(|reply| reply.body.as_str()).collect();
         replies.sort_unstable();
         assert_eq!(replies, ["r1", "r3"], "reply r2 is on environment 1's note");
         assert_eq!(projects[0].replies.count(), 2);
@@ -728,7 +705,7 @@ async fn of_many_picks_one_row_per_parent(app: Application) -> laravel::Result<(
         assert_eq!(latest, [Some("c"), Some("f"), Some("e"), None]);
         let first: Vec<Option<&str>> = environments.iter().map(|it| commit(&it.first_deployment)).collect();
         assert_eq!(first, [Some("a"), Some("b"), Some("d"), None]);
-        // Deployment `b` has no size, and `d` and `e` tie, so the larger key wins.
+        // Deployment `b` has no size, and `d` and `e` tie, so the larger key wins...
         let largest: Vec<Option<&str>> = environments.iter().map(|it| commit(&it.largest_deployment)).collect();
         assert_eq!(largest, [Some("c"), Some("f"), Some("e"), None]);
 
@@ -821,7 +798,7 @@ async fn of_many_picks_by_uuid_keys_and_in_self_relations(app: Application) -> l
             .map(|it| it.latest_release.as_ref().map(|it| it.id))
             .collect();
         assert_eq!(latest, [Some(Uuid::from_u128(3)), Some(Uuid::from_u128(4)), None, None]);
-        // Releases 1 and 3 tie on size, so the larger key wins.
+        // Releases 1 and 3 tie on size, so the larger key wins...
         let largest: Vec<Option<Uuid>> = environments
             .iter()
             .map(|it| it.largest_release.as_ref().map(|it| it.id))

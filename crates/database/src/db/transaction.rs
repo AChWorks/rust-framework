@@ -192,7 +192,7 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
         };
         let frame = Frame::new(connection.entry.id, Box::new(handle), parent.as_ref());
 
-        // Locking the outer level fails while another branch of a `join!` holds a savepoint open.
+        // Locking the outer level fails while another branch of a `join!` holds a savepoint open...
         let begun = outer
             .lock()
             .await?
@@ -396,8 +396,8 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
             return self.finish_commit().await.map(drop);
         }
 
-        // A root commit and the hand-off of its after-commit work run in a task of their own, so a caller
-        // that stops waiting, such as a handler whose client disconnected, can't commit the data and drop
+        // A root commit and the hand-off of its after-commit work run in a task of their own, so a caller...
+        // that stops waiting, such as a handler whose client disconnected, can't commit the data and drop...
         // the work that depends on it...
         let Self {
             connection,
@@ -882,7 +882,7 @@ impl<DB: Backend> Locked<DB> {
         if let Err(error) = &result {
             crate::foundation::telemetry::fail(&span, error);
         }
-        // A database that rejects a begin or commit still has the transaction open, so it can roll back.
+        // A database that rejects a begin or commit still has the transaction open, so it can roll back...
         // A failed rollback leaves nothing to fall back on...
         let answered = match &result {
             Ok(()) => true,
@@ -896,8 +896,8 @@ impl<DB: Backend> Locked<DB> {
                 Lifecycle::Begin => self.physical.depth += 1,
                 Lifecycle::Commit | Lifecycle::Rollback => self.physical.depth -= 1,
             }
-            // The server confirmed the transaction ended, so the next query can reuse the connection
-            // as it is. A rollback that a dropped transaction only queued never reaches here.
+            // The server confirmed the transaction ended, so the next query can reuse the connection...
+            // as it is. A rollback that a dropped transaction only queued never reaches here...
             if self.physical.depth == 0 {
                 self.physical.connection.mark_clean();
             }
@@ -986,7 +986,7 @@ impl<DB: Backend> Drop for Level<DB> {
             return;
         }
         if physical.depth == self.pinned.depth {
-            // Some drivers, such as SQLite's, only queue the rollback here, so the connection's own depth
+            // Some drivers, such as SQLite's, only queue the rollback here, so the connection's own depth...
             // records that the level ended...
             DB::TransactionManager::start_rollback(&mut physical);
             physical.depth -= 1;
@@ -1121,8 +1121,8 @@ impl<DB: Backend> Drop for ForeignKeysOff<DB> {
     }
 }
 
-/// Erase a future that locks or drives the physical connection, so its connection internals stay out...
-/// of every caller's future type, where rustc's layout and `Send` checks would walk them...
+/// Erase a future that locks or drives the physical connection, so its connection internals stay out
+/// of every caller's future type, where rustc's layout and `Send` checks would walk them.
 fn erased<'a, T>(future: impl Future<Output = T> + Send + 'a) -> BoxFuture<'a, T> {
     Box::pin(future)
 }

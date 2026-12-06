@@ -3,9 +3,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::Result;
 use crate::error::ErrorInternals as _;
+use crate::time::ExactDuration;
 
 use super::{Backend, Connection, DatabaseManager, Driver, Entry};
-use crate::time::ExactDuration;
 
 /// A bound value as query listeners see it.
 ///
@@ -341,7 +341,7 @@ pub(super) fn is_lost_database_error(error: &dyn sqlx::error::DatabaseError) -> 
             code.starts_with("08")
                 || matches!(
                     code.as_ref(),
-                    // A read-only server, a shutdown, and PostgreSQL's idle timeouts, which end
+                    // A read-only server, a shutdown, and PostgreSQL's idle timeouts, which end...
                     // the session...
                     "25006" | "25P03" | "57P01" | "57P02" | "57P03" | "57P05"
                 )

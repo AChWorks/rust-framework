@@ -92,7 +92,7 @@ async fn dispatch(mut request: Request, routes: Arc<Vec<HostRoutes>>) -> Result<
         return selected.router.clone().oneshot(request).await;
     }
 
-    // The host whose route refused the method answers, so an API route's `405` is JSON, and the
+    // The host whose route refused the method answers, so an API route's `405` is JSON, and the...
     // response allows the methods of every host...
     if let Some((_, refused, params)) = refused {
         request.extensions_mut().insert(DomainParams(params));

@@ -290,7 +290,7 @@ impl Client {
         let url = pending.url()?;
         let mut headers = pending.headers;
         headers.entry(header::USER_AGENT).or_insert_with(|| user_agent.clone());
-        let body = Outgoing::prepare(&pending.payload, &pending.attachments, &mut headers, base_path)?;
+        let body = Outgoing::prepare(pending.payload, pending.attachments, &mut headers, base_path)?;
 
         Ok(Prepared {
             head: Request {

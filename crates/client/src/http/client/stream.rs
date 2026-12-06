@@ -115,24 +115,17 @@ impl StreamedResponse {
     pub fn chunks(self) -> impl Stream<Item = Result<Bytes, Error>> + Send + Unpin + 'static {
         match self.body {
             Body::Read(body) => stream::iter(lines(&body).into_iter().map(Ok)).boxed(),
-            Body::Network(response, idle, span) => stream::try_unfold((response, span), move |(mut response, span)| {
-                let url = self.url.clone();
+            Body::Network(response, idle, span) => {
                 let redact_url = self.redact_url;
-                async move {
-                    match within(idle, &url, redact_url, response.chunk())
-                        .instrument(span.clone())
-                        .await
-                    {
-                        Ok(Some(chunk)) => Ok(Some((chunk, (response, span)))),
-                        Ok(None) => Ok(None),
-                        Err(error) => {
-                            crate::foundation::telemetry::fail(&span, &error);
-                            Err(error)
-                        }
-                    }
-                }
-            })
-            .boxed(),
+                stream::try_unfold(
+                    (response, span, self.url),
+                    move |(mut response, span, url)| async move {
+                        let chunk = next_chunk(&mut response, idle, &span, &url, redact_url).await?;
+                        Ok(chunk.map(|chunk| (chunk, (response, span, url))))
+                    },
+                )
+                .boxed()
+            }
         }
     }
 
@@ -192,18 +185,8 @@ impl StreamedResponse {
             Body::Read(body) => body,
             Body::Network(mut response, idle, span) => {
                 let mut body = BytesMut::new();
-                loop {
-                    match within(idle, &self.url, self.redact_url, response.chunk())
-                        .instrument(span.clone())
-                        .await
-                    {
-                        Ok(Some(chunk)) => body.extend_from_slice(&chunk),
-                        Ok(None) => break,
-                        Err(error) => {
-                            crate::foundation::telemetry::fail(&span, &error);
-                            return Err(error);
-                        }
-                    }
+                while let Some(chunk) = next_chunk(&mut response, idle, &span, &self.url, self.redact_url).await? {
+                    body.extend_from_slice(&chunk);
                 }
                 body.freeze()
             }
@@ -274,20 +257,29 @@ pub(super) async fn within<T>(
     outcome.map_err(|error| Error::Connection(ConnectionError::new(url, redact_url, error)))
 }
 
-fn lines(body: &Bytes) -> Vec<Bytes> {
-    let mut lines = Vec::new();
-    let mut start = 0;
-    for (index, byte) in body.iter().enumerate() {
-        if *byte == b'\n' {
-            lines.push(body.slice(start..=index));
-            start = index + 1;
-        }
-    }
-    if start < body.len() {
-        lines.push(body.slice(start..));
+/// Read the next chunk of a network body, waiting up to `idle` for it, in the request's span, which
+/// records a failure.
+async fn next_chunk(
+    response: &mut reqwest::Response,
+    idle: Duration,
+    span: &tracing::Span,
+    url: &Url,
+    redact_url: bool,
+) -> Result<Option<Bytes>, Error> {
+    let chunk = within(idle, url, redact_url, response.chunk())
+        .instrument(span.clone())
+        .await;
+    if let Err(error) = &chunk {
+        crate::foundation::telemetry::fail(span, error);
     }
 
-    lines
+    chunk
+}
+
+fn lines(body: &Bytes) -> Vec<Bytes> {
+    body.split_inclusive(|&byte| byte == b'\n')
+        .map(|line| body.slice_ref(line))
+        .collect()
 }
 
 /// One server-sent event, with its data, and with its name and ID when the server sent them.

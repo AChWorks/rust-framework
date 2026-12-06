@@ -301,15 +301,6 @@ impl Error {
         self.0.location
     }
 
-    #[doc(hidden)]
-    pub fn at(mut self, location: &'static Location<'static>) -> Self {
-        let inner = Arc::make_mut(&mut self.0);
-        inner.location = Some(location);
-        inner.trace = None;
-
-        self
-    }
-
     /// Returns the backtrace captured where the wrapped error was created.
     ///
     /// It returns `None` unless the `RUST_BACKTRACE` or `RUST_LIB_BACKTRACE` environment variable
@@ -353,6 +344,10 @@ pub trait ErrorInternals: Sized {
     /// Clears the error's recorded call site and backtrace.
     #[must_use]
     fn without_location(self) -> Self;
+
+    /// Points the error at `location` and drops its backtrace.
+    #[must_use]
+    fn at(self, location: &'static Location<'static>) -> Self;
 
     /// Points the error at `location`, the application's call that returned it, and keeps the
     /// error's backtrace for the debug page's application frame.
@@ -411,6 +406,14 @@ impl ErrorInternals for Error {
     fn without_location(mut self) -> Self {
         let inner = Arc::make_mut(&mut self.0);
         inner.location = None;
+        inner.trace = None;
+
+        self
+    }
+
+    fn at(mut self, location: &'static Location<'static>) -> Self {
+        let inner = Arc::make_mut(&mut self.0);
+        inner.location = Some(location);
         inner.trace = None;
 
         self

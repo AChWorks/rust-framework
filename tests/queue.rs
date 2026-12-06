@@ -749,7 +749,7 @@ pub(crate) mod database {
     #[cfg(feature = "database-sqlite")]
     #[tokio::test]
     async fn dispatch_sync_in_a_transaction_sees_its_rows() {
-        // A file and a second pooled connection, so a job outside the transaction reads the
+        // A file and a second pooled connection, so a job outside the transaction reads the...
         // committed table instead of waiting for the transaction's connection...
         let directory = crate::support::TempDir::new("dispatch-sync-transaction");
         let url = format!("sqlite://{}?mode=rwc", directory.join("podcasts.sqlite").display());

@@ -316,13 +316,9 @@ impl Blueprint {
     /// # Ok(()) }
     /// ```
     pub fn timestamps(&mut self) -> Timestamps<'_> {
+        let start = self.columns.len();
         self.timestamp("created_at").nullable();
         self.timestamp("updated_at").nullable();
-        self.last_two()
-    }
-
-    fn last_two(&mut self) -> Timestamps<'_> {
-        let start = self.columns.len() - 2;
         Timestamps {
             columns: &mut self.columns[start..],
         }
@@ -455,9 +451,11 @@ impl Blueprint {
     }
 
     fn push_index(&mut self, kind: IndexKind, columns: Vec<String>) -> &mut IndexDefinition {
-        self.commands.push(Command::Index(IndexDefinition::new(kind, columns)));
-        match self.commands.last_mut() {
-            Some(Command::Index(index)) => index,
+        match self
+            .commands
+            .push_mut(Command::Index(IndexDefinition::new(kind, columns)))
+        {
+            Command::Index(index) => index,
             _ => unreachable!("an index was just added"),
         }
     }
@@ -553,13 +551,12 @@ impl Blueprint {
 
     /// Drop one or more columns, and the indexes on them.
     pub fn drop_column(&mut self, columns: impl IntoColumns) -> &mut DropColumns {
-        self.commands.push(Command::DropColumns(DropColumns {
+        match self.commands.push_mut(Command::DropColumns(DropColumns {
             columns: columns.into_columns(),
             instant: false,
             lock: None,
-        }));
-        match self.commands.last_mut() {
-            Some(Command::DropColumns(drop)) => drop,
+        })) {
+            Command::DropColumns(drop) => drop,
             _ => unreachable!("a drop was just added"),
         }
     }
@@ -589,8 +586,9 @@ impl Blueprint {
 
     /// Drop the `{name}_type` and `{name}_id` columns of [`Self::morphs`] and their index.
     pub fn drop_morphs(&mut self, name: &str) {
-        self.drop_index([format!("{name}_type"), format!("{name}_id")]);
-        self.drop_column([format!("{name}_type"), format!("{name}_id")]);
+        let columns = [format!("{name}_type"), format!("{name}_id")];
+        self.drop_index(&columns);
+        self.drop_column(columns);
     }
 
     /// On MySQL and MariaDB, place the columns that the `columns` closure adds after `column`, in
@@ -1308,9 +1306,8 @@ impl<'b> ForeignColumns<'b> {
     /// Reference `columns` of `table`.
     pub fn references(self, table: impl Into<String>, columns: impl IntoColumns) -> &'b mut ForeignKeyDefinition {
         let foreign = ForeignKeyDefinition::new(self.columns, TableName::parse(&table.into()), columns.into_columns());
-        self.blueprint.commands.push(Command::Foreign(foreign));
-        match self.blueprint.commands.last_mut() {
-            Some(Command::Foreign(foreign)) => foreign,
+        match self.blueprint.commands.push_mut(Command::Foreign(foreign)) {
+            Command::Foreign(foreign) => foreign,
             _ => unreachable!("a foreign key was just added"),
         }
     }
@@ -1620,67 +1617,81 @@ impl<T: AsRef<str>> IntoColumns for &Vec<T> {
     label = "expected an index name or a list of its columns",
     note = "pass a name such as `\"users_email_unique\"`, or the columns such as `[\"email\"]`"
 )]
-pub trait IntoIndexName {
-    #[doc(hidden)]
-    fn into_index(self) -> IndexRef;
-}
+pub trait IntoIndexName: private::IntoIndex {}
 
-/// An index, named either directly or by its columns.
-#[doc(hidden)]
-#[derive(Debug)]
-pub enum IndexRef {
-    Name(String),
-    Columns(Vec<String>),
-}
+pub(super) use self::private::IndexRef;
 
-impl IndexRef {
-    /// The index's name, by convention `{table}_{columns}_{suffix}` when it's named by its columns.
-    pub(crate) fn name(self, table: &str, suffix: &str) -> String {
-        match self {
-            Self::Name(name) => name,
-            Self::Columns(columns) => index_name(table, &columns, suffix),
+mod private {
+    use super::{IntoColumns, index_name};
+
+    /// An index, named either directly or by its columns.
+    #[derive(Debug)]
+    pub enum IndexRef {
+        Name(String),
+        Columns(Vec<String>),
+    }
+
+    impl IndexRef {
+        /// The index's name, by convention `{table}_{columns}_{suffix}` when it's named by its columns.
+        pub(crate) fn name(self, table: &str, suffix: &str) -> String {
+            match self {
+                Self::Name(name) => name,
+                Self::Columns(columns) => index_name(table, &columns, suffix),
+            }
+        }
+    }
+
+    pub trait IntoIndex {
+        fn into_index(self) -> IndexRef;
+    }
+
+    impl IntoIndex for &str {
+        fn into_index(self) -> IndexRef {
+            IndexRef::Name(self.to_owned())
+        }
+    }
+
+    impl IntoIndex for String {
+        fn into_index(self) -> IndexRef {
+            IndexRef::Name(self)
+        }
+    }
+
+    impl<T: Into<String>, const N: usize> IntoIndex for [T; N] {
+        fn into_index(self) -> IndexRef {
+            IndexRef::Columns(self.into_columns())
+        }
+    }
+
+    impl<T: Into<String>> IntoIndex for Vec<T> {
+        fn into_index(self) -> IndexRef {
+            IndexRef::Columns(self.into_columns())
+        }
+    }
+
+    impl<T: AsRef<str>> IntoIndex for &[T] {
+        fn into_index(self) -> IndexRef {
+            IndexRef::Columns(self.into_columns())
+        }
+    }
+
+    impl<T: AsRef<str>, const N: usize> IntoIndex for &[T; N] {
+        fn into_index(self) -> IndexRef {
+            IndexRef::Columns(self.into_columns())
+        }
+    }
+
+    impl<T: AsRef<str>> IntoIndex for &Vec<T> {
+        fn into_index(self) -> IndexRef {
+            IndexRef::Columns(self.into_columns())
         }
     }
 }
 
-impl IntoIndexName for &str {
-    fn into_index(self) -> IndexRef {
-        IndexRef::Name(self.to_owned())
-    }
-}
-
-impl IntoIndexName for String {
-    fn into_index(self) -> IndexRef {
-        IndexRef::Name(self)
-    }
-}
-
-impl<T: Into<String>, const N: usize> IntoIndexName for [T; N] {
-    fn into_index(self) -> IndexRef {
-        IndexRef::Columns(self.into_columns())
-    }
-}
-
-impl<T: Into<String>> IntoIndexName for Vec<T> {
-    fn into_index(self) -> IndexRef {
-        IndexRef::Columns(self.into_columns())
-    }
-}
-
-impl<T: AsRef<str>> IntoIndexName for &[T] {
-    fn into_index(self) -> IndexRef {
-        IndexRef::Columns(self.into_columns())
-    }
-}
-
-impl<T: AsRef<str>, const N: usize> IntoIndexName for &[T; N] {
-    fn into_index(self) -> IndexRef {
-        IndexRef::Columns(self.into_columns())
-    }
-}
-
-impl<T: AsRef<str>> IntoIndexName for &Vec<T> {
-    fn into_index(self) -> IndexRef {
-        IndexRef::Columns(self.into_columns())
-    }
-}
+impl IntoIndexName for &str {}
+impl IntoIndexName for String {}
+impl<T: Into<String>, const N: usize> IntoIndexName for [T; N] {}
+impl<T: Into<String>> IntoIndexName for Vec<T> {}
+impl<T: AsRef<str>> IntoIndexName for &[T] {}
+impl<T: AsRef<str>, const N: usize> IntoIndexName for &[T; N] {}
+impl<T: AsRef<str>> IntoIndexName for &Vec<T> {}

@@ -1052,7 +1052,7 @@ async fn batches_in_chains_run_on_their_chains_connection_and_queue_unless_overr
         }
     };
 
-    // Leading batch inherits both connection and queue.
+    // A leading batch inherits both the connection and the queue...
     app.scope(async || {
         queue::chain(queue::batch([placed("lead")]))
             .then(placed("after"))
@@ -1065,8 +1065,7 @@ async fn batches_in_chains_run_on_their_chains_connection_and_queue_unless_overr
     work_on("secondary", "emails").await;
     assert_eq!(records(&app).await, ["lead@secondary/emails", "after@secondary/emails"]);
 
-    // Non-leading batches inherit connection/queue, propagate to add_to_batch,
-    // and respect per-batch overrides without leaking them to later steps.
+    // Later batches inherit the routing, pass it to `add_to_batch`, and keep their own overrides to themselves...
     clear(&app).await;
     app.scope(async || {
         queue::chain(placed("first"))
@@ -1100,7 +1099,7 @@ async fn batches_in_chains_run_on_their_chains_connection_and_queue_unless_overr
         ]
     );
 
-    // A batch nested inside a chain inside an outer batch inherits the outer batch's routing.
+    // A batch in a chain in an outer batch inherits the outer batch's routing...
     clear(&app).await;
     app.scope(async || {
         queue::batch(queue::chain(placed("bc1")).then(queue::batch([placed("bb1")])))

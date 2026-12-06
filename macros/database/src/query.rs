@@ -138,8 +138,8 @@ pub fn expand_raw(input: Expr) -> syn::Result<TokenStream> {
         })
         .collect::<syn::Result<Vec<_>>>()?;
 
-    // A bare block would coerce to the type an operator expects of it, so `a | !db::raw!(..)`
-    // would expect `Raw` from the `!`.
+    // A bare block would coerce to the type an operator expects of it, so `a | !db::raw!(..)`...
+    // would expect `Raw` from the `!`...
     Ok(quote! {
         ::core::convert::identity::<::laravel::db::Raw>({
             let mut #raw = ::laravel::db::Raw::__template();

@@ -19,6 +19,7 @@ use crate::Result;
 use crate::db::identifier::push_quoted;
 use crate::db::sqlx::AssertSqlSafe;
 use crate::db::{AnyConnection, AnyQuery, AnyRow, Decode, Driver, FromRow, RowReader, read};
+use crate::error::ErrorInternals as _;
 
 /// The error a query returns when it needs a row and no row matches, such as [`Builder::sole`].
 ///
@@ -1153,8 +1154,8 @@ impl<M> Builder<M> {
                     query.columns.insert(0, col(format!("{table}.*")).into());
                 }
                 if query.columns.is_empty() && (!query.distinct || !query.group_by.is_empty()) {
-                    // Each group already contributes one row. Repeating a bound grouping expression
-                    // in the select list would give PostgreSQL two different parameters.
+                    // Each group already contributes one row. Repeating a bound grouping expression...
+                    // in the select list would give PostgreSQL two different parameters...
                     query.distinct = false;
                     let value = if matches!(aggregate, Aggregate::Count) {
                         Expr(ExprKind::Null)
@@ -1259,7 +1260,7 @@ fn resolve_output(query: &Select, column: &mut ColumnRef) {
         column.name = ColumnName::Named(name.to_owned());
         column.qualifiers.clear();
     } else if has_wildcard(query) {
-        // Multi-source wildcards have already been expanded; this row has only one source.
+        // Multi-source wildcards have already been expanded; this row has only one source...
         column.qualifiers.clear();
     }
 }
@@ -1341,16 +1342,20 @@ pub trait IntoUpdates {
 
 impl<const N: usize> IntoUpdates for [&str; N] {
     fn into_updates(self) -> Values {
-        self.into_iter().collect::<Vec<_>>().into_updates()
+        updates_from_columns(self)
     }
 }
 
 impl IntoUpdates for Vec<&str> {
     fn into_updates(self) -> Values {
-        self.into_iter().fold(Values::new(), |values, column| {
-            values.set(column, super::excluded(column))
-        })
+        updates_from_columns(self)
     }
+}
+
+fn updates_from_columns<'a>(columns: impl IntoIterator<Item = &'a str>) -> Values {
+    columns.into_iter().fold(Values::new(), |values, column| {
+        values.set(column, super::excluded(column))
+    })
 }
 
 impl IntoUpdates for Values {

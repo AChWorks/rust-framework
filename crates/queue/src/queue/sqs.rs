@@ -27,7 +27,7 @@ use aws_smithy_http_client::tls::{Provider, rustls_provider::CryptoMode};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use super::driver::{ReserveUntil, stopped};
+use super::driver::{ReserveUntil, is_stopped, stopped};
 use super::payload::unix_now;
 use super::{Driver, LEASE, QueueSizes, Reservation, ReservedJob};
 use crate::cache::Repository;
@@ -214,14 +214,14 @@ impl Sqs {
         } else {
             0
         };
-        let mut body = encode(&envelope)?;
-        if body.len() > MAX_MESSAGE || self.overflow.as_ref().is_some_and(|overflow| overflow.always) {
-            body = self.overflow(envelope.clone(), body.len()).await?;
-        }
         let group = match &envelope.group {
             Some(group) => Some(group.clone()),
             None => fifo.then(|| url.rsplit('/').next().unwrap_or(url).to_owned()),
         };
+        let mut body = encode(&envelope)?;
+        if body.len() > MAX_MESSAGE || self.overflow.as_ref().is_some_and(|overflow| overflow.always) {
+            body = self.overflow(envelope, body.len()).await?;
+        }
         let deduplication_id = fifo.then(|| match deduplication_id {
             Some(id) => id.to_owned(),
             None => crate::str::uuid7().to_string(),
@@ -324,7 +324,7 @@ impl Sqs {
     ) -> Result<Option<SqsJob>> {
         let url = self.url(queue).await?;
         loop {
-            if stop.as_deref().is_some_and(|stop| *stop.borrow()) {
+            if is_stopped(stop.as_deref()) {
                 return Ok(None);
             }
             let request = self
@@ -442,13 +442,7 @@ impl Driver for SqsDriver {
     }
 
     async fn reserve(&self, queues: &[String]) -> Result<Option<SqsJob>> {
-        for queue in queues {
-            if let Some(job) = self.0.receive_until(queue, None).await? {
-                return Ok(Some(job));
-            }
-        }
-
-        Ok(None)
+        self.reserve_first(queues, None).await
     }
 
     async fn clear(&self, queue: &str) -> Result<u64> {
@@ -468,11 +462,21 @@ impl Driver for SqsDriver {
 
 impl ReserveUntil for SqsDriver {
     async fn reserve_until(&self, queues: &[String], stop: &mut watch::Receiver<bool>) -> Result<Option<SqsJob>> {
+        self.reserve_first(queues, Some(stop)).await
+    }
+}
+
+impl SqsDriver {
+    pub(crate) async fn reserve_first(
+        &self,
+        queues: &[String],
+        mut stop: Option<&mut watch::Receiver<bool>>,
+    ) -> Result<Option<SqsJob>> {
         for queue in queues {
-            if *stop.borrow() {
+            if is_stopped(stop.as_deref()) {
                 return Ok(None);
             }
-            if let Some(job) = self.0.receive_until(queue, Some(stop)).await? {
+            if let Some(job) = self.0.receive_until(queue, stop.as_deref_mut()).await? {
                 return Ok(Some(job));
             }
         }

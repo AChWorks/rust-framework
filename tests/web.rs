@@ -823,7 +823,7 @@ async fn cross_site_writes_without_the_csrf_token_are_rejected() {
     let token = page.text();
 
     cross_site(&app).await.assert_status(419).assert_see("Page Expired");
-    // A CSRF token in the query string is never accepted.
+    // A CSRF token in the query string is never accepted...
     app.post(format!("/echo?_token={token}"))
         .with_cookies_from(&page)
         .header("sec-fetch-site", "cross-site")
@@ -838,8 +838,8 @@ async fn cross_site_writes_without_the_csrf_token_are_rejected() {
 
 #[tokio::test]
 async fn a_long_key_doesnt_make_trimming_json_input_quadratic() {
-    // Use `LimitBody::none()` so the request bypasses the JSON key-byte cap and actually reaches
-    // `TrimStrings` and `ConvertEmptyStringsToNull`.
+    // `LimitBody::none()` lifts the JSON key-byte cap, so the request reaches `TrimStrings`...
+    // and `ConvertEmptyStringsToNull`...
     let app = Application::configure()
         .replace_env(Env::default())
         .with_config(|config, _| configure(config, Driver::Memory))

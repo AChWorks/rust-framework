@@ -737,8 +737,8 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
                     if let Some(RenderRequest(parts)) = response.extensions_mut().remove::<RenderRequest>() {
                         let _ = handled.set(parts);
                     }
-                    // Inertia replaces some responses, such as a redirect to a fragment, so the session flashes the
-                    // redirect's data from the response Inertia sends...
+                    // Inertia replaces some responses, such as a redirect to a fragment...
+                    // so the session flashes the redirect's data from the response Inertia sends...
                     if let Some(flash) = response.extensions_mut().remove::<Flash>() {
                         let _ = flashed.set(flash);
                     }

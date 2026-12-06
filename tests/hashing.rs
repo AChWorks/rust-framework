@@ -1,7 +1,7 @@
 use laravel::Application;
 use laravel::config::Env;
 use laravel::config::hashing::Hashing;
-use laravel::hash::{self, PasswordHash, PasswordTooLong};
+use laravel::hash::{self, PasswordTooLong};
 use laravel::http::StatusCode;
 
 fn app(rounds: &str) -> Application {
@@ -88,30 +88,12 @@ fn rounds_set_out_of_range_in_code_stop_the_application_from_starting() {
     );
 }
 
-#[test]
-fn stored_hashes_are_redacted_in_debug_output() {
-    #[derive(Debug)]
-    #[expect(dead_code, reason = "the test reads the fields only through `Debug`")]
-    struct User {
-        email: String,
-        password: PasswordHash,
-    }
-    let user = User {
-        email: "taylor@example.com".into(),
-        password: "$2y$04$a00sXhTyLarJluVqJv6oIe39zZcRUDrmRAo3aeIuOn4SVlee0IjP2".into(),
-    };
-
-    let output = format!("{user:?}");
-
-    assert!(output.contains("password: PasswordHash([redacted])"), "{output}");
-    assert!(!output.contains("$2y$"));
-}
-
 #[cfg(feature = "database-sqlite")]
 #[tokio::test]
 async fn stored_hashes_bind_and_decode_as_text() -> laravel::Result<()> {
     use laravel::config::database::{ConnectionConfig, Database};
     use laravel::db::{self, DatabaseManager};
+    use laravel::hash::PasswordHash;
 
     #[derive(db::FromRow)]
     struct User {

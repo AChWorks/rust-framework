@@ -454,10 +454,7 @@ async fn flash_data_and_errors_without_a_page_last_one_more_request() {
 
     let page = visit(&app, "/", &unrelated).await;
     page.missing_flash("toast").equals("errors", serde_json::json!({}));
-    assert!(
-        page.page().clear_history,
-        "history flags wait for the next page, as in Laravel Classic"
-    );
+    assert!(page.page().clear_history, "history flags wait for the next page");
 }
 
 #[tokio::test]

@@ -427,7 +427,7 @@ impl Entry {
     /// them apart.
     fn driver<DB: Backend>(&self) -> Driver {
         match DB::DRIVER {
-            Driver::MySql if self.config.source.is_mariadb() => Driver::MariaDb,
+            Driver::MySql if is_mariadb(&self.config.source) => Driver::MariaDb,
             driver => driver,
         }
     }
@@ -480,6 +480,15 @@ impl Drop for Entry {
         let pools = self.pools.get_mut().unwrap_or_else(PoisonError::into_inner);
         pools.retire();
     }
+}
+
+fn is_mariadb(source: &crate::config::database::Source) -> bool {
+    #[cfg(feature = "database-mysql")]
+    if matches!(source, crate::config::database::Source::MariaDb(_)) {
+        return true;
+    }
+
+    matches!(source, crate::config::database::Source::Url(url) if url.starts_with("mariadb:"))
 }
 
 struct Registry {

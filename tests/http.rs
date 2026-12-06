@@ -332,7 +332,7 @@ async fn middleware_can_short_circuit_or_pass_requests_on() {
 async fn requests_expose_json_input_and_the_route() {
     let app = app(false, &Trace::default());
 
-    // Query parameters never bleed into body parsing.
+    // Query parameters never bleed into body parsing...
     app.post("/echo?admin=1")
         .json(json!({ "name": "Taylor", "tags": ["a", "b"] }))
         .await
@@ -769,7 +769,7 @@ async fn json_key_budget_scales_with_limit_body() {
         serde_json::Value::Object(body)
     };
 
-    // Default LimitBody (2 MB) caps cumulative JSON key bytes at 20 MB.
+    // The default `LimitBody` (2 MB) caps cumulative JSON key bytes at 20 MB...
     app.post("/api/default")
         .json(under_a_long_key(64 * 1024, 320))
         .await
@@ -781,7 +781,7 @@ async fn json_key_budget_scales_with_limit_body() {
         .await
         .assert_ok();
 
-    // Raising or removing LimitBody scales or removes the JSON key budget accordingly.
+    // Raising or removing `LimitBody` scales or removes the JSON key budget...
     app.post("/api/large")
         .json(under_a_long_key(64 * 1024, 320))
         .await
@@ -791,7 +791,7 @@ async fn json_key_budget_scales_with_limit_body() {
         .await
         .assert_ok();
 
-    // Lowering LimitBody tightens the JSON key budget (64 KB -> 640 KB keys).
+    // Lowering `LimitBody` tightens the JSON key budget (64 KB -> 640 KB keys)...
     app.post("/api/tight")
         .json(under_a_long_key(16 * 1024, 50))
         .await
@@ -835,8 +835,8 @@ async fn validation_and_decoding_cap_accumulated_error_bytes() {
 
     let long_key = "k".repeat(64 * 1024);
 
-    // 300 decode failures under a 64 KB key (~66 KB body, under the 20 MB key cap) would
-    // produce ~39 MB of JSON errors without an error-byte budget.
+    // 300 decode failures under a 64 KB key (~66 KB body, under the 20 MB key cap) would...
+    // produce ~39 MB of JSON errors without an error-byte budget...
     let bad_decode = json!({
         "groups": {
             &long_key: { "items": vec!["not-a-number"; 300] },
@@ -855,7 +855,7 @@ async fn validation_and_decoding_cap_accumulated_error_bytes() {
     assert!(!decode_errors.is_empty());
     assert!(decode_errors.len() < 10);
 
-    // 300 rule failures under a 64 KB key are bounded the same way.
+    // 300 rule failures under a 64 KB key are bounded the same way...
     let bad_rules = json!({
         "groups": {
             &long_key: { "items": vec![1; 300] },
@@ -874,7 +874,6 @@ async fn validation_and_decoding_cap_accumulated_error_bytes() {
     assert!(!rule_errors.is_empty());
     assert!(rule_errors.len() < 10);
 
-    // Valid values under the same long key pass cleanly.
     let valid_batch = json!({
         "groups": {
             &long_key: { "items": vec![10; 300] },

@@ -169,7 +169,7 @@ async fn migrate_loads_the_dump_from_disk_into_a_new_database_then_runs_pending_
     status.assert_successful();
     assert_eq!(status_line(status.output(), AUDITS), format!("{AUDITS} 2 ran"));
     assert!(!status.output().contains(USERS));
-    // A blank line sets the count apart from the listing above it, and `-q` drops both.
+    // A blank line sets the count apart from the listing above it, and `-q` drops both...
     assert_eq!(
         status.error_output(),
         "\n2 migrations are squashed into the schema dump.\n"
@@ -221,7 +221,7 @@ async fn status_with_only_squashed_migrations_says_how_many() -> laravel::Result
 
     let status = app.command("migrate:status").await;
     status.assert_successful();
-    // Without a listing, the count replaces `No migrations found.` with no blank line before it.
+    // Without a listing, the count replaces `No migrations found.` with no blank line before it...
     assert_eq!(status.error_output(), "1 migration is squashed into the schema dump.\n");
     Ok(())
 }
@@ -375,8 +375,8 @@ async fn round_trip(url: &str, connection: &'static str, setup: &str, expected: 
     assert!(!dump.contains("AUTO_INCREMENT="), "{dump}");
     database.close().await;
 
-    // The one pooled connection reads the empty `migrations` table before the load replaces it
-    // with one whose `batch` column has another type, as a dump from elsewhere may.
+    // The one pooled connection reads the empty `migrations` table before the load replaces it...
+    // with one whose `batch` column has another type, as a dump from elsewhere may...
     let replaced = root.join("replaced-migrations.sql");
     std::fs::write(
         &replaced,
@@ -431,7 +431,7 @@ async fn round_trip(url: &str, connection: &'static str, setup: &str, expected: 
     }
     let after_error = has_table(&loaded, "after_error").await?;
 
-    // Without a dump, `migrate:fresh` drops what the last one created, and runs again cleanly.
+    // Without a dump, `migrate:fresh` drops what the last one created, and runs again cleanly...
     std::fs::remove_file(&path)?;
     loaded.command("migrate:fresh").await.assert_successful();
     loaded.command("migrate:fresh").await.assert_successful();

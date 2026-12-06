@@ -456,7 +456,7 @@ async fn exported_spans_hold_no_planted_values_and_match_their_conventions() {
     drop(logs);
     let spans = exported.0.lock().unwrap().clone();
 
-    // The leak check: no planted value in any exported name, attribute, event, or status.
+    // The leak check: no planted value in any exported name, attribute, event, or status...
     let leaks: Vec<_> = spans
         .iter()
         .flat_map(|span| {
@@ -469,7 +469,7 @@ async fn exported_spans_hold_no_planted_values_and_match_their_conventions() {
         })
         .collect();
 
-    // The conformance check: one row per span type, each exported span matching it.
+    // The conformance check: one row per span type, each exported span matching it...
     let postgres = cfg!(feature = "database-postgres") && std::env::var("LARAVEL_TEST_POSTGRES_URL").is_ok();
     let redis = cfg!(feature = "redis") && std::env::var("LARAVEL_TEST_REDIS_URL").is_ok();
     let mut rows = vec![
@@ -693,7 +693,7 @@ async fn exported_spans_hold_no_planted_values_and_match_their_conventions() {
         "only a query's own span records the database's code"
     );
 
-    // Only the application's and the framework's own log lines become span events.
+    // Only the application's and the framework's own log lines become span events...
     let targets: std::collections::BTreeSet<String> = spans
         .iter()
         .flat_map(|span| span.events.iter())
@@ -721,7 +721,7 @@ async fn exported_spans_hold_no_planted_values_and_match_their_conventions() {
         "the application's own line is exported as written"
     );
 
-    // Framework log lines export only the shared fields, and an error as its summary.
+    // Framework log lines export only the shared fields, and an error as its summary...
     let events: Vec<_> = spans
         .iter()
         .flat_map(|span| span.events.iter().map(move |event| (span, event)))

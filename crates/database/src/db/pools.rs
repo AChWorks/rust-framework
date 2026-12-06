@@ -12,6 +12,7 @@ use sqlx_core::transaction::TransactionManager;
 use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
 
 use crate::config::database::{ConnectionConfig, Endpoint, Host as EndpointHost, Source};
+use crate::error::ErrorInternals as _;
 use crate::{Error, Result};
 
 use super::routing::RoutingState;
@@ -219,7 +220,7 @@ impl<DB: Backend> Drop for Lease<DB> {
         let Some(connection) = self.connection.take() else {
             return;
         };
-        // Park before the permit drops, so the query that gets the permit finds the connection.
+        // Park before the permit drops, so the query that gets the permit finds the connection...
         if let Some((parking, _permit)) = self.parking.take()
             && self.clean
             && self.leased_at.elapsed() < LEASE_MAX
@@ -435,9 +436,6 @@ impl Group {
         let mut last_host = None;
         for offset in 0..pools.len() {
             let index = (start + offset) % pools.len();
-            // SQLx's acquire future holds its whole connect and TLS handshake. `Backend::acquire_from` boxes
-            // this future, which keeps that depth out of every future that acquires, which rustc's layout and
-            // `Send` checks walk.
             let deadline = tokio::time::Instant::now() + *entry.config.acquire_timeout;
             match lease(&pools[index], deadline).await {
                 Ok(connection) => {
@@ -458,7 +456,7 @@ impl Group {
             }
         }
 
-        // A pool with no connection timed out connecting, not waiting for a connection in use.
+        // A pool with no connection timed out connecting, not waiting for a connection in use...
         let held = pools.iter().any(|host| host.pool.size() > 0);
         let context = if is_connection_refused(&last_error) {
             match last_host.and_then(|host| host_endpoint::<DB>(&host.pool.connect_options())) {
@@ -480,8 +478,6 @@ impl Group {
         } else {
             format!("couldn't acquire a connection to database `{}`", entry.name)
         };
-        use crate::error::ErrorInternals as _;
-
         Err(crate::Error::wrap(last_error, context))
     }
 
@@ -517,7 +513,7 @@ fn lease<DB: Backend>(
             .map_err(|_| sqlx::Error::PoolClosed)?;
         let (connection, leased_at) = match parking.take() {
             Some(parked) => (parked.connection, parked.leased_at),
-            // `SQLx`'s own acquire timeout stays as a backstop.
+            // `SQLx`'s own acquire timeout stays as a backstop...
             None => (
                 acquire_from_pool(&pool, deadline, !matches!(DB::DRIVER, Driver::Sqlite)).await?,
                 Instant::now(),
@@ -606,7 +602,7 @@ fn format_host_port(host: &str, port: u16) -> String {
 
 fn lazy_pools<DB: Backend>(entry: &Entry, endpoint: Option<&Endpoint>, mode: &Mode) -> Result<Vec<Host<DB>>> {
     let config = &entry.config;
-    // A test's own database replaces the connection's, on its own host.
+    // A test's own database replaces the connection's, on its own host...
     let targets = match mode.database() {
         Some(database) => vec![(Cow::Borrowed(database), None)],
         None => shuffled_targets(&config.source, endpoint)?,
@@ -641,8 +637,8 @@ fn lazy_pools<DB: Backend>(entry: &Entry, endpoint: Option<&Endpoint>, mode: &Mo
                     .acquire_timeout(*config.acquire_timeout)
                     .idle_timeout(config.idle_timeout.map(Duration::from))
                     .max_lifetime(config.max_lifetime.map(Duration::from))
-                    // SQLx pings every connection it hands out by default, a round trip per query.
-                    // Ping only a connection that sat idle long enough for the server or a proxy to drop it.
+                    // SQLx pings every connection it hands out by default, a round trip per query...
+                    // Ping only a connection that sat idle long enough for the server or a proxy to drop it...
                     .test_before_acquire(false)
                     .before_acquire(|connection, metadata| {
                         Box::pin(async move {
@@ -702,7 +698,7 @@ fn test_pool<DB: Backend>(config: &ConnectionConfig, statements: Arc<Vec<SqlStr>
                 if pinned {
                     DB::TransactionManager::begin(connection, None).await?;
                 }
-                // A new connection goes straight to its first checkout, without `before_acquire`.
+                // A new connection goes straight to its first checkout, without `before_acquire`...
                 if savepoint {
                     DB::initialize(connection, SAVEPOINT).await?;
                 }
@@ -713,8 +709,8 @@ fn test_pool<DB: Backend>(config: &ConnectionConfig, statements: Arc<Vec<SqlStr>
         return pool;
     }
 
-    // The hooks don't fail: SQLx closes a connection whose hook fails, which would lose the test's
-    // writes. A broken connection fails the test's next query instead.
+    // The hooks don't fail: SQLx closes a connection whose hook fails, which would lose the test's...
+    // writes. A broken connection fails the test's next query instead...
     pool.before_acquire(|connection, _| {
         Box::pin(async move {
             let _ = DB::initialize(connection, SAVEPOINT).await;
@@ -723,7 +719,7 @@ fn test_pool<DB: Backend>(config: &ConnectionConfig, statements: Arc<Vec<SqlStr>
     })
     .after_release(|connection, _| {
         Box::pin(async move {
-            // Only rolling back to the savepoint ends an aborted transaction's failed state.
+            // Only rolling back to the savepoint ends an aborted transaction's failed state...
             if DB::initialize(connection, RELEASE).await.is_err() {
                 let _ = DB::initialize(connection, ROLL_BACK).await;
             }
@@ -843,7 +839,7 @@ mod tests {
 
         started.wait();
         std::thread::sleep(Duration::from_millis(10));
-        // Emulate `Parking::close`: closes permits before draining `parked` under the mutex.
+        // Emulate `Parking::close`: closes permits before draining `parked` under the mutex...
         parking.permits.close();
         drop(guard);
         worker.join().expect("parking thread panicked");

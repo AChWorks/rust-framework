@@ -365,7 +365,7 @@ pub(super) fn full_url(url: &Url) -> String {
 /// The URL with only its scheme and host, omitting credentials, path, query string, and fragment.
 pub(super) fn origin(url: &Url) -> String {
     match url.origin() {
-        url::Origin::Tuple(..) => url.origin().ascii_serialization(),
+        origin @ url::Origin::Tuple(..) => origin.ascii_serialization(),
         url::Origin::Opaque(_) => "[redacted]".to_owned(),
     }
 }
@@ -388,10 +388,7 @@ pub(super) fn redact_raw(raw: &str, redact_url: bool) -> String {
         return redact(raw);
     }
 
-    Url::parse(raw)
-        .ok()
-        .filter(|url| matches!(url.origin(), url::Origin::Tuple(..)))
-        .map_or_else(|| "[redacted]".to_owned(), |url| url.origin().ascii_serialization())
+    Url::parse(raw).map_or_else(|_| "[redacted]".to_owned(), |url| origin(&url))
 }
 
 pub(super) fn summarize(body: &[u8]) -> Option<String> {

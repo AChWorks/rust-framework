@@ -629,8 +629,7 @@ async fn cursor_contract(app: Application) -> laravel::Result<()> {
         assert_eq!(titles_of(&rest, article_title), ["D", "E"]);
         assert_eq!(rest.items()[1].author.name, "Ursula");
 
-        // A model query ordered by a joined table's column selects it under an alias for the
-        // cursor, so it can't replace a model column of the same name.
+        // Ordering by a joined column aliases it for the cursor so it can't shadow model columns...
         let by_author = || {
             Article::query()
                 .join("authors", col("authors.id").eq(col("articles.author_id")))

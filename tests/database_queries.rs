@@ -1036,7 +1036,7 @@ async fn mysql_reuses_a_connection_between_queries_and_transactions_without_ping
     let connection = DatabaseManager::new(&Database::default(), "/tmp")
         .connect(config)?
         .typed::<MySql>()?;
-    // MySQL counts the pings each connection receives in `Com_admin_commands`.
+    // MySQL counts the pings each connection receives in `Com_admin_commands`...
     let pings = async || -> laravel::Result<u64> {
         let row = connection
             .query("SHOW SESSION STATUS LIKE 'Com_admin_commands'")
@@ -1060,7 +1060,7 @@ async fn mysql_reuses_a_connection_between_queries_and_transactions_without_ping
         "queries and committed transactions reuse the connection as is"
     );
 
-    // A dropped transaction only queues its rollback, so SQLx's ping on check-in sends it.
+    // A dropped transaction only queues its rollback, so SQLx's ping on check-in sends it...
     drop(connection.begin().await?);
     assert_eq!(pings().await? - after, 1);
     connection.close().await;
@@ -1080,8 +1080,8 @@ async fn mysql_does_not_reuse_a_connection_whose_query_was_cancelled() -> larave
     assert_eq!(connection.query("SELECT 1").scalar::<i64>().await?, Some(1));
 
     for attempt in 0..20_i64 {
-        // Polled once, the query sends its prepare and stops before reading the response, which MySQL's
-        // driver doesn't track, so a connection reused as is would read it as the next query's reply.
+        // Polled once, the query sends its prepare and stops before reading the response, which MySQL's...
+        // driver doesn't track, so a connection reused as is would read it as the next query's reply...
         tokio::select! {
             biased;
             _ = connection

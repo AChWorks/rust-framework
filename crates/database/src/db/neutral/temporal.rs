@@ -86,16 +86,10 @@ pub(super) fn mysql_time(row: &sqlx::mysql::MySqlRow, index: usize) -> sqlx::Res
 
     let value: sqlx::mysql::types::MySqlTime = row.try_get(index)?;
     if !value.is_valid_time_of_day() {
-        return Err(sqlx::Error::ColumnDecode {
-            index: index.to_string(),
-            source: "database TIME isn't a valid time of day".into(),
-        });
+        return Err(decode_error(index, "database TIME isn't a valid time of day"));
     }
 
-    value.try_into().map_err(|error| sqlx::Error::ColumnDecode {
-        index: index.to_string(),
-        source: error,
-    })
+    value.try_into().map_err(|error| decode_error(index, error))
 }
 
 #[cfg(feature = "database-postgres")]
@@ -140,7 +134,7 @@ pub(super) fn guard_postgres(row: &sqlx::postgres::PgRow, index: usize) -> sqlx:
     Ok(())
 }
 
-#[cfg(feature = "database-postgres")]
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
 fn decode_error(index: usize, error: impl Into<sqlx::error::BoxDynError>) -> sqlx::Error {
     sqlx::Error::ColumnDecode {
         index: index.to_string(),

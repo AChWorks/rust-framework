@@ -797,7 +797,7 @@ fn validate_raw_parser_probe(_: &str) -> Result<String, clap::Error> {
 
 #[laravel::console::command]
 impl ParserProbe {
-    // `inline` is rejected on impl blocks, so this fails to compile if the attribute leaks onto `impl Command`.
+    // `inline` is rejected on impl blocks, so this fails to compile if the attribute leaks onto `impl Command`...
     #[cfg_attr(all(), inline(never))]
     async fn handle(self) -> laravel::Result<()> {
         Ok(())

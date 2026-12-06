@@ -57,8 +57,8 @@ async fn drop_mysql(connection: &AnyConnection) -> Result<()> {
         return Ok(());
     }
 
-    // Foreign key checks are a session setting, so they're turned off and back on with the drop,
-    // on one physical connection.
+    // Foreign key checks are a session setting, so they're turned off and back on with the drop...
+    // on one physical connection...
     let mut native = connection.typed::<sqlx::MySql>()?.acquire().await?;
     let dropped = sqlx::raw_sql(AssertSqlSafe(format!(
         "SET FOREIGN_KEY_CHECKS = 0; {}",
@@ -79,8 +79,8 @@ async fn drop_sqlite(connection: &AnyConnection) -> Result<()> {
         return Ok(());
     }
 
-    // SQLite ignores `PRAGMA foreign_keys` inside a transaction, so this runs on one physical
-    // connection outside any, and restores the setting it found. It drops one object per
+    // SQLite ignores `PRAGMA foreign_keys` inside a transaction, so this runs on one physical...
+    // connection outside any, and restores the setting it found. It drops one object per...
     // statement...
     let mut native = connection.typed::<sqlx::Sqlite>()?.acquire().await?;
     let enforced: bool = sqlx::query_scalar("PRAGMA foreign_keys")

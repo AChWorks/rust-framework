@@ -11,7 +11,7 @@ use super::fake::{Answer, Fakes, Recording};
 use super::retry::{Retry, RetryWhen, retry_after};
 use super::service::ConfigureTransport;
 use super::stream::{Body, StreamedResponse, within};
-use super::{Client, Error, InvalidRequest, Request};
+use super::{Client, Error, InvalidRequest, Request, Response};
 
 const ERROR_BODY_LIMIT: usize = 8 * 1024;
 
@@ -49,7 +49,7 @@ impl Prepared {
             };
 
             if faked {
-                // A fake answers at once, so a test doesn't wait for its retries, but the skipped
+                // A fake answers at once, so a test doesn't wait for its retries, but the skipped...
                 // wait still counts toward the total timeout, as a real one would...
                 deadline = deadline.and_then(|deadline| deadline.checked_sub(wait));
             } else {
@@ -92,7 +92,7 @@ impl Prepared {
         let wait = asked.map_or(backoff, |asked| asked.max(backoff));
         let fits = match deadline {
             Some(deadline) => Instant::now().checked_add(wait).is_some_and(|resume| resume < deadline),
-            // A server mustn't hold the request longer than a response may take, or, without a
+            // A server mustn't hold the request longer than a response may take, or, without a...
             // timeout, longer than the backoff would...
             None => asked.is_none_or(|asked| asked <= backoff || (!self.timeout.is_zero() && asked <= self.timeout)),
         };
@@ -140,21 +140,20 @@ impl Prepared {
             .send_once(client, &head, limit, fake)
             .instrument(span.clone())
             .await;
+        let status = match &outcome {
+            Ok(response) => Some(response.status),
+            Err(error) => error.response().map(Response::status),
+        };
+        if let Some(status) = status.map(|status| status.as_u16()) {
+            span.record("status", status);
+            span.record("http.response.status_code", i64::from(status));
+        }
         match &mut outcome {
-            Err(error) => {
-                if let Some(response) = error.response() {
-                    let status = response.status().as_u16();
-                    span.record("status", status);
-                    span.record("http.response.status_code", i64::from(status));
-                }
-                crate::foundation::telemetry::fail(&span, &*error);
-            }
+            Err(error) => crate::foundation::telemetry::fail(&span, &*error),
             Ok(response) => {
-                let status = response.status.as_u16();
-                span.record("status", status);
-                span.record("http.response.status_code", i64::from(status));
                 if response.failed() {
-                    crate::foundation::telemetry::fail(&span, &crate::foundation::telemetry::Summary::status(status));
+                    let summary = crate::foundation::telemetry::Summary::status(response.status.as_u16());
+                    crate::foundation::telemetry::fail(&span, &summary);
                 }
                 if self.streaming {
                     response.attach_span(span);

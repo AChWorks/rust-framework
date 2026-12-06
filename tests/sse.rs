@@ -79,6 +79,20 @@ fn app(reported: Arc<Mutex<Vec<String>>>) -> WithDir {
                     });
                     Sse::new(events)
                 });
+                route.get("/channel", || async {
+                    EventStream::channel(async |sse| {
+                        let rendered = view("tasks", data! { task => "Channel" }).fragment("row").render()?;
+                        sse.send(Event::new("task", rendered)).await?;
+                        sse.send(Json(json!({ "step": 2 }))).await?;
+                        Ok(())
+                    })
+                });
+                route.get("/channel-error", || async {
+                    EventStream::channel(async |sse| {
+                        sse.send("first").await?;
+                        Err(laravel::abort_with(500, "stream exploded"))
+                    })
+                });
             });
         })
         .with_errors(move |errors, _| {
@@ -87,6 +101,13 @@ fn app(reported: Arc<Mutex<Vec<String>>>) -> WithDir {
         .create();
 
     WithDir::new(app, root)
+}
+
+fn get(uri: &str) -> http::Request<laravel::axum::body::Body> {
+    http::Request::get(uri)
+        .header("host", "localhost")
+        .body(laravel::axum::body::Body::empty())
+        .unwrap()
 }
 
 #[tokio::test]
@@ -112,7 +133,7 @@ async fn event_streams_send_named_events_with_rendered_views() {
 }
 
 #[tokio::test]
-async fn data_without_a_name_is_an_update_as_in_php_laravel() {
+async fn data_without_a_name_is_an_update() {
     assert_eq!(
         app(Arc::default()).get("/updates").await.text(),
         concat!(
@@ -161,38 +182,8 @@ async fn streamed_bodies_are_read_in_the_request_context() {
 
 #[tokio::test]
 async fn event_stream_channels_support_question_mark_context_and_stop_without_end_event_on_error() {
-    let reported = Arc::new(Mutex::new(Vec::<String>::new()));
-    let root = root();
-    let app = Application::configure()
-        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
-        .with_config(|config, _| {
-            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-        })
-        .with_routing(|routing, _| {
-            routing.web(|route: &mut Router| {
-                route.get("/channel", || async {
-                    EventStream::channel(async |sse| {
-                        let rendered = view("tasks", data! { task => "Channel" }).fragment("row").render()?;
-                        sse.send(Event::new("task", rendered)).await?;
-                        sse.send(Json(json!({ "step": 2 }))).await?;
-                        Ok(())
-                    })
-                });
-                route.get("/channel-error", || async {
-                    EventStream::channel(async |sse| {
-                        sse.send("first").await?;
-                        Err(laravel::abort_with(500, "stream exploded"))
-                    })
-                });
-            });
-        })
-        .with_errors({
-            let reported = Arc::clone(&reported);
-            move |errors, _| {
-                errors.report_all(move |error| reported.lock().unwrap().push(error.to_string()));
-            }
-        })
-        .create();
+    let reported = Arc::default();
+    let app = app(Arc::clone(&reported));
 
     let ok = app.get("/channel").await;
     ok.assert_ok()
@@ -254,11 +245,7 @@ async fn event_stream_channels_stop_their_producer_when_the_client_disconnects()
         .create();
 
     for _ in 0..3 {
-        let request = http::Request::get("/orders")
-            .header("host", "localhost")
-            .body(laravel::axum::body::Body::empty())
-            .unwrap();
-        let response = app.clone().into_router().oneshot(request).await.unwrap();
+        let response = app.clone().into_router().oneshot(get("/orders")).await.unwrap();
         let mut body = response.into_body().into_data_stream();
         let first = body.next().await.unwrap().unwrap();
         assert_eq!(&first[..], b"event: update\ndata: listening\n\n");
@@ -319,11 +306,7 @@ async fn event_stream_sender_closed_notifies_background_work_on_disconnect() {
         })
         .create();
 
-    let request = http::Request::get("/chat")
-        .header("host", "localhost")
-        .body(laravel::axum::body::Body::empty())
-        .unwrap();
-    let response = app.into_router().oneshot(request).await.unwrap();
+    let response = app.into_router().oneshot(get("/chat")).await.unwrap();
     let mut body = response.into_body().into_data_stream();
     let first = body.next().await.unwrap().unwrap();
     assert_eq!(&first[..], b"event: update\ndata: started\n\n");

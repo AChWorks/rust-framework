@@ -200,7 +200,7 @@ fn column_types_compile_for_postgres() {
 #[cfg(feature = "database-mysql")]
 #[test]
 fn column_types_compile_for_mysql_and_mariadb() {
-    // MariaDB has a `uuid` type, and MySQL stores UUIDs as text.
+    // MariaDB has a `uuid` type, and MySQL stores UUIDs as text...
     let expected = |uuid: &str| {
         vec![
             format!(
@@ -852,7 +852,7 @@ async fn execution_contract(db: AnyConnection) -> laravel::Result<()> {
         (&["user_id".to_owned()][..], "sb_users", &["id".to_owned()][..])
     );
     assert_eq!(key.on_delete, ReferentialAction::Cascade);
-    // MySQL and MariaDB restrict by default, and PostgreSQL and SQLite take no action.
+    // MySQL and MariaDB restrict by default, and PostgreSQL and SQLite take no action...
     assert!(
         matches!(key.on_update, ReferentialAction::NoAction | ReferentialAction::Restrict),
         "{key:?}"
@@ -895,7 +895,7 @@ async fn execution_contract(db: AnyConnection) -> laravel::Result<()> {
         ),
     }
 
-    // Child rows can come before their parents, and the checks are back on afterwards.
+    // Child rows can come before their parents, and the checks are back on afterwards...
     if driver != Driver::Postgres {
         db.schema()
             .without_foreign_key_constraints(async |_| {
@@ -917,8 +917,8 @@ async fn execution_contract(db: AnyConnection) -> laravel::Result<()> {
             .is_err(),
         "foreign key checks are on again"
     );
-    // Inside a transaction, such as a seeder's, the callback runs in a savepoint, and PostgreSQL
-    // checks the references it deferred when it ends.
+    // Inside a transaction, such as a seeder's, the callback runs in a savepoint, and PostgreSQL...
+    // checks the references it deferred when it ends...
     {
         db.transaction(async |_| {
             db.schema()
@@ -965,7 +965,7 @@ async fn execution_contract(db: AnyConnection) -> laravel::Result<()> {
     posts().filter(col("user_id").eq(900)).delete().await?;
     db.table("sb_users").filter(col("id").eq(900)).delete().await?;
 
-    // SQLite rebuilds `sb_users` to change a column. Dropping the old table mustn't cascade to the post.
+    // SQLite rebuilds `sb_users` to change a column. Dropping the old table mustn't cascade to the post...
     db.schema()
         .alter("sb_users", |table| {
             table.string("name").length(100).nullable().change();
@@ -1096,7 +1096,7 @@ async fn execution_contract(db: AnyConnection) -> laravel::Result<()> {
         );
     }
 
-    // Adding an enumeration value and widening an auto-incrementing key are common changes.
+    // Adding an enumeration value and widening an auto-incrementing key are common changes...
     db.schema().drop_if_exists("sb_tickets").await?;
     db.schema()
         .create("sb_tickets", |table| {
@@ -1466,8 +1466,8 @@ async fn ulid_lookups_use_the_columns_index_on_postgres() -> laravel::Result<()>
         Some(id)
     );
 
-    // With sequential scans off, the table's size doesn't decide the plan: an index the condition
-    // can use shows as an index condition, and one it can't as a filter.
+    // With sequential scans off, the table's size doesn't decide the plan: an index the condition...
+    // can use shows as an index condition, and one it can't as a filter...
     let plans = db
         .transaction(async |tx| {
             tx.query("SET LOCAL enable_seqscan = off").statement().await?;
