@@ -974,3 +974,91 @@ async fn cursor_paginate_orders_by_native_postgres_enum_across_pages() -> larave
     })
     .await
 }
+
+async fn deferred_cursor_connection(model_query: bool) -> laravel::Result<()> {
+    let mut connection = ConnectionConfig::new("sqlite::memory:");
+    connection.max_connections = 1;
+    let app = cursor_app(connection.clone());
+
+    app.scope(async || {
+        db::manager().add_connection("archive", connection);
+        for name in ["app", "archive"] {
+            let connection = db::connection(name)?;
+            connection
+                .schema()
+                .create("authors", |table| {
+                    table.id();
+                    table.string("name");
+                })
+                .await?;
+            connection
+                .schema()
+                .create("books", |table| {
+                    table.id();
+                    table.big_integer("author_id");
+                    table.string("title");
+                })
+                .await?;
+            connection
+                .table("authors")
+                .insert(values! { id: 1, name: name })
+                .await?;
+            connection
+                .table("books")
+                .insert(values! { id: 1, author_id: 1, title: name })
+                .await?;
+        }
+
+        let paginate = |explicit: Option<&str>| {
+            if model_query {
+                let query = Book::query();
+                explicit
+                    .map_or(query.clone(), |name| query.connection(name))
+                    .with(Book::author)
+                    .cursor_paginate(2)
+            } else {
+                let query = db::table("books").order_by("id");
+                explicit
+                    .map_or(query.clone(), |name| query.connection(name))
+                    .cursor_paginate::<Book>(2)
+            }
+        };
+        for (construction, execution, explicit, expected) in [
+            ("archive", "app", None, "app"),
+            ("app", "archive", None, "archive"),
+            ("app", "app", Some("archive"), "archive"),
+            ("archive", "archive", Some("app"), "app"),
+        ] {
+            let pending = db::using_connection(construction, async { paginate(explicit) }).await;
+            let page = db::using_connection(execution, async { pending.await }).await?;
+            assert_eq!(page.items().len(), 1);
+            let mut book = page.into_items().pop().unwrap();
+            assert_eq!(book.title, expected, "SELECT uses the resolved execution connection");
+            if !model_query {
+                book.load(Book::author).await?;
+            }
+            assert_eq!(
+                book.author.name, expected,
+                "relation uses the selected row's connection"
+            );
+            let other = if expected == "app" { "archive" } else { "app" };
+            laravel::model::update!(book { title: "changed" }).await?;
+            let title = |name: &str| db::connection(name).unwrap().table("books").pluck::<String>("title");
+            assert_eq!(title(expected).await?, ["changed"]);
+            assert_eq!(title(other).await?, [other], "the other connection is untouched");
+            laravel::model::update!(book { title: expected }).await?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn deferred_model_cursor_uses_the_executed_connection() -> laravel::Result<()> {
+    deferred_cursor_connection(true).await
+}
+
+#[tokio::test]
+async fn deferred_builder_cursor_uses_the_executed_connection() -> laravel::Result<()> {
+    deferred_cursor_connection(false).await
+}
